@@ -14167,9 +14167,9 @@ var init_stdio2 = __esm(() => {
 // server/linter.ts
 function lintArtifact(html, opts = {}) {
   const findings = [];
-  const conform = opts.conformance !== false;
+  const conform = opts.adopted !== true;
   const marker = opts.fontJustificationMarker ?? "font-justified";
-  if (/<script\b/i.test(html)) {
+  if (conform && /<script\b/i.test(html)) {
     findings.push({
       id: "no-js:script",
       severity: "high",
@@ -14178,7 +14178,7 @@ function lintArtifact(html, opts = {}) {
     });
   }
   const handlers = [...new Set(Array.from(html.matchAll(/\son([a-z]+)\s*=/gi), (m) => m[1].toLowerCase()))];
-  if (handlers.length) {
+  if (conform && handlers.length) {
     findings.push({
       id: "no-js:inline-handler",
       severity: "high",
@@ -14186,7 +14186,7 @@ function lintArtifact(html, opts = {}) {
       message: `Inline event handler(s) (${handlers.map((h) => `on${h}`).join(", ")}) are executable JS — not allowed.`
     });
   }
-  if (/\bjavascript:/i.test(html)) {
+  if (conform && /\bjavascript:/i.test(html)) {
     findings.push({
       id: "no-js:javascript-url",
       severity: "high",
@@ -14195,14 +14195,14 @@ function lintArtifact(html, opts = {}) {
     });
   }
   const SRCDOC = /\bsrcdoc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
-  for (const m of html.matchAll(SRCDOC)) {
+  for (const m of conform ? html.matchAll(SRCDOC) : []) {
     const decoded = (m[1] ?? m[2] ?? m[3] ?? "").replace(/&lt;|&#x0*3c;|&#0*60;/gi, "<");
     if (/<\s*script\b/i.test(decoded) || /\bjavascript:/i.test(decoded)) {
       findings.push({ id: "no-js:srcdoc-script", severity: "high", locus: "srcdoc", message: "Embedded/encoded <script> or javascript: inside an iframe srcdoc is executable JS — not allowed." });
       break;
     }
   }
-  if (/\bdata:text\/html/i.test(html)) {
+  if (conform && /\bdata:text\/html/i.test(html)) {
     findings.push({ id: "no-js:data-html", severity: "high", locus: "data:text/html", message: "data:text/html embeds a separate document (may carry JS) — artifacts must be a single static HTML/CSS file." });
   }
   const FONT_CDN_HOSTS = new Set(["fonts.googleapis.com", "fonts.gstatic.com"]);
@@ -14352,6 +14352,14 @@ function classifyRender(s) {
       message: `Render at ${s.viewport} is blank/failed (exit=${s.exitOk}, ${s.pngBytes}B` + (domBlank ? ", empty DOM" : "") + ")."
     });
   }
+  if (s.dom === undefined && s.exitOk) {
+    out.push({
+      id: `measure-failed:${s.viewport}`,
+      severity: "high",
+      locus: s.viewport,
+      message: `The overflow and empty-page checks could not run at ${s.viewport} (${s.measureError ?? "no metrics"}). ` + "This is a review-tool failure, not a design defect: re-run the round, and if it persists tell the person these checks did not run."
+    });
+  }
   const layoutWidth = s.dom?.clientWidth ?? s.viewportWidth;
   if (s.dom !== undefined && s.dom.scrollWidth > layoutWidth + OVERFLOW_SLACK_PX) {
     out.push({
@@ -14380,13 +14388,13 @@ function measureDom(html, outDir, vpName, width, height) {
     const dom = execFileSync(CHROMIUM, [...CHROMIUM_BASE_ARGS, `--window-size=${width},${height}`, "--dump-dom", `file://${tmp}`], { timeout: 15000, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"], env: chromiumEnv(outDir) });
     const m = dom.match(new RegExp(`${MEASURE_SENTINEL}:(\\d+),(\\d+),(\\d+),(\\d+)`));
     if (!m)
-      return null;
+      return "measurement sentinel missing from the DOM dump";
     const [scrollWidth, scrollHeight, textLen, clientWidth] = [m[1], m[2], m[3], m[4]].map((n) => parseInt(n, 10));
     if (![scrollWidth, scrollHeight, textLen, clientWidth].every(Number.isFinite))
-      return null;
+      return "non-numeric measurement";
     return { scrollWidth, scrollHeight, textLen, clientWidth };
-  } catch {
-    return null;
+  } catch (e) {
+    return `measure pass failed: ${e.code ?? (e instanceof Error ? e.message : String(e))}`;
   } finally {
     try {
       fs.unlinkSync(tmp);
@@ -14413,14 +14421,14 @@ function renderViewports(htmlPath, outDir, token = "") {
       exitOk = false;
     }
     const pngBytes = fs.existsSync(pngPath) ? fs.statSync(pngPath).size : 0;
-    const dom = measureDom(html, outDir, vp.name, vp.width, vp.height) ?? undefined;
+    const measured = measureDom(html, outDir, vp.name, vp.width, vp.height);
     const findings = classifyRender({
       viewport: vp.name,
       viewportWidth: vp.width,
       viewportHeight: vp.height,
       exitOk,
       pngBytes,
-      dom
+      ...typeof measured === "string" ? { measureError: measured } : { dom: measured }
     });
     results.push({ viewport: vp.name, pngPath, findings });
   }
@@ -14661,7 +14669,7 @@ var init_design_review = __esm(() => {
           designSystem: { type: "string", description: "Name of the committed design system (for the trace; informational)." },
           adopted: {
             type: "boolean",
-            description: "true when the artifact is a finished page you adopted from a design model (e.g. a Juice generation) instead of authoring it. Skips the design-system conformance checks (colour literals, :root block, font-denylist); no-JS, network, self-containment, undeclared-token and render checks still run. Fixed per id by its first call: a different value on a later call is rejected."
+            description: "true when the artifact is a finished page you adopted from a design model (e.g. a Juice generation) instead of authoring it. Skips the design-system conformance checks (colour literals, :root block, font-denylist) and the no-JS policy, so the page keeps its scripts; network, self-containment, undeclared-token and render checks still run. Fixed per id by its first call: a different value on a later call is rejected."
           },
           criticFindings: {
             type: "array",
@@ -14743,7 +14751,7 @@ var init_design_review = __esm(() => {
       if (prior.rounds.length > 0 && prior.adopted === true !== adopted) {
         return err(`This design loop (id="${id}") started with adopted=${prior.adopted === true}; pass the same value on every call, or start a new id.`);
       }
-      const lintFindings = lintArtifact(html, { conformance: !adopted });
+      const lintFindings = lintArtifact(html, { adopted });
       const renderUnsafe = lintFindings.some((f) => f.severity === "high" && (f.id.startsWith("no-js:") || f.id.startsWith("network:")));
       let renderFindings = [];
       let screenshotPaths = [];

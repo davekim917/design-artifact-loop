@@ -274,15 +274,18 @@ describe('lintArtifact — supplement checks', () => {
     const f = lintArtifact(`<style>:root{--fg:#000}.a{color:transparent}.b{background:inherit}.c{color:var(--fg)}</style>`);
     expect(f.some((x) => x.id.startsWith('token-trace:'))).toBe(false);
   });
-  it('test_adopted_page_skips_conformance_keeps_safety', () => {
+  it('test_adopted_page_keeps_its_scripts_palette_and_fonts_but_not_egress', () => {
     const page = `<style>body{background:#f4efe6;color:#1d1a16}h1{font-family:"Inter",sans-serif}`
       + `.k{--ink:1px;margin:var(--inkk)}</style>`
-      + `<h1>Hi</h1><img src="https://cdn.design.test/hero.jpg"><img src="./local.png"><script>x()</script>`;
+      + `<h1 onclick="go()">Hi</h1><img src="https://cdn.design.test/hero.jpg"><img src="./local.png">`
+      + `<script>x()</script><script src="https://js.design.test/three.js"></script>`;
     const ids = (f: { id: string }[]) => f.map((x) => x.id);
-    expect(new Set(ids(lintArtifact(page, { conformance: false })))).toEqual(
-      new Set(['no-js:script', 'network:cdn.design.test', 'self-contained:./local.png', 'token-trace:undeclared:--inkk']),
+    expect(new Set(ids(lintArtifact(page, { adopted: true })))).toEqual(
+      new Set(['network:cdn.design.test', 'network:js.design.test', 'self-contained:./local.png', 'token-trace:undeclared:--inkk']),
     );
-    expect(ids(lintArtifact(page))).toEqual(expect.arrayContaining(['token-trace:#f4efe6', 'font-denylist:Inter', 'network:cdn.design.test']));
+    expect(ids(lintArtifact(page))).toEqual(
+      expect.arrayContaining(['no-js:script', 'no-js:inline-handler', 'token-trace:#f4efe6', 'font-denylist:Inter', 'network:cdn.design.test']),
+    );
   });
   it('test_srcset_inline_data_uri_not_a_network_host', () => {
     const f = lintArtifact(`<img srcset="data:image/png;base64,iVBORw0KGgo//8AAA 1x, https://cdn.design.test/b.png 2x">`);

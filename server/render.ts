@@ -43,6 +43,7 @@ export interface RenderSignals {
   exitOk: boolean;       // chromium exited 0
   pngBytes: number;      // size of the produced PNG
   dom?: DomMetrics;      // present iff the headless measure pass returned metrics
+  measureError?: string; // why the measure pass returned no metrics
 }
 
 /**
@@ -77,6 +78,15 @@ export function classifyRender(s: RenderSignals): Finding[] {
   // headless chromium flooring a small --window-size (or the no-viewport-meta ~980 fallback),
   // which otherwise false-positived every page against the requested width. Falls back to
   // viewportWidth when clientWidth is absent (older callers/tests). See DomMetrics.clientWidth.
+  if (s.dom === undefined && s.exitOk) {
+    out.push({
+      id: `measure-failed:${s.viewport}`,
+      severity: 'high',
+      locus: s.viewport,
+      message: `The overflow and empty-page checks could not run at ${s.viewport} (${s.measureError ?? 'no metrics'}). `
+        + 'This is a review-tool failure, not a design defect: re-run the round, and if it persists tell the person these checks did not run.',
+    });
+  }
   const layoutWidth = s.dom?.clientWidth ?? s.viewportWidth;
   if (s.dom !== undefined && s.dom.scrollWidth > layoutWidth + OVERFLOW_SLACK_PX) {
     out.push({
@@ -146,10 +156,10 @@ let measureSeq = 0;
  * measurement script injected. The
  * script writes scrollWidth,scrollHeight,textLen into <title>; we read it back via
  * `--dump-dom` (which waits for load). The injected script runs only in this throwaway
- * copy in the sandbox — the artifact under test stays no-JS. Returns null if anything
- * fails (⇒ overflow/empty-DOM checks are conservatively skipped, no false high).
+ * copy in the sandbox. Returns the failure reason as a string if anything fails, which
+ * classifyRender turns into a `measure-failed:` finding.
  */
-function measureDom(html: string, outDir: string, vpName: string, width: number, height: number): DomMetrics | null {
+function measureDom(html: string, outDir: string, vpName: string, width: number, height: number): DomMetrics | string {
   const inject =
     `<script>window.addEventListener('load',function(){`
     + `var d=document.documentElement,b=document.body;`
@@ -178,14 +188,14 @@ function measureDom(html: string, outDir: string, vpName: string, width: number,
       { timeout: 15_000, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'], env: chromiumEnv(outDir) },
     );
     const m = dom.match(new RegExp(`${MEASURE_SENTINEL}:(\\d+),(\\d+),(\\d+),(\\d+)`));
-    if (!m) return null;
+    if (!m) return 'measurement sentinel missing from the DOM dump';
     const [scrollWidth, scrollHeight, textLen, clientWidth] = [m[1], m[2], m[3], m[4]].map((n) =>
       parseInt(n, 10),
     );
-    if (![scrollWidth, scrollHeight, textLen, clientWidth].every(Number.isFinite)) return null;
+    if (![scrollWidth, scrollHeight, textLen, clientWidth].every(Number.isFinite)) return 'non-numeric measurement';
     return { scrollWidth, scrollHeight, textLen, clientWidth };
-  } catch {
-    return null;
+  } catch (e) {
+    return `measure pass failed: ${(e as NodeJS.ErrnoException).code ?? (e instanceof Error ? e.message : String(e))}`;
   } finally {
     try { fs.unlinkSync(tmp); } catch { /* best-effort cleanup */ }
   }
@@ -196,7 +206,7 @@ function measureDom(html: string, outDir: string, vpName: string, width: number,
  * returning the PNG paths + classification findings. Not unit-tested (needs chromium);
  * the live spike validates it. Layout metrics (scrollWidth/scrollHeight/textLen) are
  * measured via an injected-script + --dump-dom pass so the overflow/empty-DOM checks
- * actually fire in production; when the measure pass fails those checks are skipped.
+ * actually fire in production; when the measure pass fails the round gets a `measure-failed:` finding.
  */
 export function renderViewports(htmlPath: string, outDir: string, token = ''): ViewportRender[] {
   fs.mkdirSync(outDir, { recursive: true });
@@ -229,9 +239,10 @@ export function renderViewports(htmlPath: string, outDir: string, token = ''): V
       exitOk = false;
     }
     const pngBytes = fs.existsSync(pngPath) ? fs.statSync(pngPath).size : 0;
-    const dom = measureDom(html, outDir, vp.name, vp.width, vp.height) ?? undefined;
+    const measured = measureDom(html, outDir, vp.name, vp.width, vp.height);
     const findings = classifyRender({
-      viewport: vp.name, viewportWidth: vp.width, viewportHeight: vp.height, exitOk, pngBytes, dom,
+      viewport: vp.name, viewportWidth: vp.width, viewportHeight: vp.height, exitOk, pngBytes,
+      ...(typeof measured === 'string' ? { measureError: measured } : { dom: measured }),
     });
     results.push({ viewport: vp.name, pngPath, findings });
   }

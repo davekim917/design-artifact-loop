@@ -157,7 +157,7 @@ const designReviewTool: McpToolDefinition = {
         designSystem: { type: 'string', description: 'Name of the committed design system (for the trace; informational).' },
         adopted: {
           type: 'boolean',
-          description: 'true when the artifact is a finished page you adopted from a design model (e.g. a Juice generation) instead of authoring it. Skips the design-system conformance checks (colour literals, :root block, font-denylist); no-JS, network, self-containment, undeclared-token and render checks still run. Fixed per id by its first call: a different value on a later call is rejected.',
+          description: 'true when the artifact is a finished page you adopted from a design model (e.g. a Juice generation) instead of authoring it. Skips the design-system conformance checks (colour literals, :root block, font-denylist) and the no-JS policy, so the page keeps its scripts; network, self-containment, undeclared-token and render checks still run. Fixed per id by its first call: a different value on a later call is rejected.',
         },
         criticFindings: {
           type: 'array',
@@ -268,7 +268,7 @@ const designReviewTool: McpToolDefinition = {
     if (prior.rounds.length > 0 && (prior.adopted === true) !== adopted) {
       return err(`This design loop (id="${id}") started with adopted=${prior.adopted === true}; pass the same value on every call, or start a new id.`);
     }
-    const lintFindings = lintArtifact(html, { conformance: !adopted });
+    const lintFindings = lintArtifact(html, { adopted });
     const renderUnsafe = lintFindings.some(
       (f) => f.severity === 'high' && (f.id.startsWith('no-js:') || f.id.startsWith('network:')),
     );

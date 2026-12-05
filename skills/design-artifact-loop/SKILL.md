@@ -36,21 +36,27 @@ it the same way; don't call Juice again.
    is pending), then `get_generation_download_url` and `curl -fsSL` the HTML to
    `<loop-root>/<id>/artifact.html`. Never retype it. A failed download is a Juice
    failure (below), never an artifact.
-3. **Make it reviewable without changing how it looks.** By script, inline the page's
-   images as `data:` URIs: the render can't reach other hosts, and delivery is one file.
-   Their URLs are `artifacts.assets` from `get_generation` with `include_artifacts:
-   true`; fetch only those, following redirects, and if one won't download, say so rather
-   than ship a broken image. Remove any `<script>`; if content was hidden until a script
-   revealed it, make it visible in CSS.
+3. **Make it reviewable without changing how it looks.** Keep its scripts. By script,
+   inline what it loads from other hosts (Google Fonts excepted): images as `data:` URIs,
+   each `<script src>` as an inline `<script>`. The render can't reach other hosts, and
+   delivery is one file. Fetch with `curl -fsS --proto =https` and no `-L`: images only
+   from `artifacts.assets` (`get_generation` with `include_artifacts: true`), scripts
+   only from the page's own `<script src>` URLs. On a 3xx, follow `%{redirect_url}`
+   yourself only when it is `https` on an allowed host (images: `tryjuice.ai` or a
+   subdomain; scripts: the host the page named); refuse any other. If something can't be
+   inlined (a refused redirect, a module `import` from a URL), tell the person plainly
+   that the design needs it and that part wasn't verified.
 4. **Review** with steps 3–6, passing `adopted: true` and `designSystem: "juice"` on
-   every `design_review` call. That skips the colour-token and font-denylist checks (the
-   palette and type are Juice's); no-JS, network, self-containment, blank and overflow
-   still run.
+   every `design_review` call. That skips the colour-token, font-denylist and no-JS checks
+   (the palette, type and scripts are Juice's); network, self-containment, blank and
+   overflow still run.
    Give the critic both screenshots, the artifact HTML (for alt text, labels and copy
    below the fold), the person's request and facts, and this rubric instead of the one
    in step 4: broken or overlapping layout, overflow, unreadable contrast, missing alt
    text or labels, broken images, and any price, name, date or claim the person did not
    give or that contradicts them. Accessibility and fact defects are `high`. Not taste.
+   A blank canvas or a mid-animation frame is how a still capture shows script-drawn
+   parts: not a defect by itself, but tell the person those parts weren't checked.
 5. **Fix only those defects.** Put the person's fact in place of a wrong one and change
    nothing around it; an invented fact they never gave comes out, and you say so. Never
    restyle: no new fonts, colours, spacing, copy, sections or layout. A contrast or
@@ -149,7 +155,7 @@ critic findings in step 5 so they aren't mistaken for a stale review.
   is an already-committed system: adopt it, never restyle it.
 - Critic on the FIRST render, and again on any version you intend to ship.
 - The critic must be independent and **see the render via `Read`**, not self-review.
-- No JS; everything self-contained; colours via `:root` tokens (hand-authored designs).
+- Everything self-contained. No JS and colours via `:root` tokens (hand-authored designs).
 - The loop is bounded; never silently ship unresolved HIGH findings.
 
 > For hand-authored designs: if a taste linter is available in your environment (e.g. the `impeccable` plugin,

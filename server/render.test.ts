@@ -75,10 +75,15 @@ describe('classifyRender — blank/overflow thresholds', () => {
     expect(f.find((x) => x.id === 'overflow:mobile')?.severity).toBe('high');
   });
 
-  it('test_unmeasured_dom_skips_overflow_and_dom_blank', () => {
-    // measure pass failed (dom undefined) ⇒ overflow + empty-DOM checks skipped (no false high)
-    const f = classifyRender({ viewport: 'desktop', viewportWidth: 1440, viewportHeight: 900, exitOk: true, pngBytes: 40_000 });
+  it('test_unmeasured_dom_is_a_loud_measure_failed_finding', () => {
+    const f = classifyRender({
+      viewport: 'desktop', viewportWidth: 1440, viewportHeight: 900, exitOk: true, pngBytes: 40_000,
+      measureError: 'measure pass failed: ENOBUFS',
+    });
     expect(f.some((x) => x.id.startsWith('overflow:'))).toBe(false);
     expect(f.some((x) => x.id.startsWith('render-blank:'))).toBe(false);
+    const m = f.find((x) => x.id === 'measure-failed:desktop');
+    expect(m?.severity).toBe('high');
+    expect(m?.message).toContain('ENOBUFS');
   });
 });

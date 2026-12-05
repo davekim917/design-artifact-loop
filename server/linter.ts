@@ -39,11 +39,12 @@ export interface LintOpts {
    */
   fontJustificationMarker?: string;
   /**
-   * `false` skips the design-system conformance checks (colour literals, :root block, font-denylist) for a page
-   * the loop adopted rather than authored, whose palette and type are not the agent's to change.
-   * Safety (no-JS, network), self-containment and undeclared-token checks always run.
+   * A page the loop adopted rather than authored: its palette, type and scripts are not the agent's to
+   * change, so the conformance checks (colour literals, :root block, font-denylist) and the no-JS policy
+   * are skipped. Network, self-containment and undeclared-token checks still run; the render's
+   * host-resolver block is what keeps an adopted page's scripts from reaching the network.
    */
-  conformance?: boolean;
+  adopted?: boolean;
 }
 
 /** Convergent AI-tell typefaces (mirrors impeccable's overused-font set). */
@@ -51,13 +52,13 @@ const FONT_DENYLIST = ['Inter', 'Roboto', 'Space Grotesk', 'Geist', 'Plus Jakart
 
 export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   const findings: Finding[] = [];
-  const conform = opts.conformance !== false;
+  const conform = opts.adopted !== true;
   const marker = opts.fontJustificationMarker ?? 'font-justified';
 
   // ── 1. No-JS policy (C8): no <script> AND no inline event handlers (also JS). ──
   // IDs are CONTENT-keyed (the construct kind), not positional, so they stay stable
   // across rounds for carry-forward: a finding persists while ANY instance remains.
-  if (/<script\b/i.test(html)) {
+  if (conform && /<script\b/i.test(html)) {
     findings.push({
       id: 'no-js:script',
       severity: 'high',
@@ -67,7 +68,7 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   }
   // quote-optional: catches unquoted handlers like <body onload=alert(1)> (Codex E#3 cycle-2)
   const handlers = [...new Set(Array.from(html.matchAll(/\son([a-z]+)\s*=/gi), (m) => m[1].toLowerCase()))];
-  if (handlers.length) {
+  if (conform && handlers.length) {
     findings.push({
       id: 'no-js:inline-handler',
       severity: 'high',
@@ -75,7 +76,7 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
       message: `Inline event handler(s) (${handlers.map((h) => `on${h}`).join(', ')}) are executable JS — not allowed.`,
     });
   }
-  if (/\bjavascript:/i.test(html)) {
+  if (conform && /\bjavascript:/i.test(html)) {
     findings.push({
       id: 'no-js:javascript-url',
       severity: 'high',
@@ -92,14 +93,14 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   // (&lt; / hex &#x3c; / decimal &#60;), then look for a script/javascript: inside THAT value
   // only — scoping to the attribute avoids false-positives on displayed code samples.
   const SRCDOC = /\bsrcdoc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
-  for (const m of html.matchAll(SRCDOC)) {
+  for (const m of conform ? html.matchAll(SRCDOC) : []) {
     const decoded = (m[1] ?? m[2] ?? m[3] ?? '').replace(/&lt;|&#x0*3c;|&#0*60;/gi, '<');
     if (/<\s*script\b/i.test(decoded) || /\bjavascript:/i.test(decoded)) {
       findings.push({ id: 'no-js:srcdoc-script', severity: 'high', locus: 'srcdoc', message: 'Embedded/encoded <script> or javascript: inside an iframe srcdoc is executable JS — not allowed.' });
       break;
     }
   }
-  if (/\bdata:text\/html/i.test(html)) {
+  if (conform && /\bdata:text\/html/i.test(html)) {
     findings.push({ id: 'no-js:data-html', severity: 'high', locus: 'data:text/html', message: 'data:text/html embeds a separate document (may carry JS) — artifacts must be a single static HTML/CSS file.' });
   }
 
