@@ -42,8 +42,9 @@ it the same way; don't call Juice again.
    hidden until a script revealed it, make it visible in CSS. Fetch only `https` URLs;
    if an asset won't download, say so rather than ship a broken image.
 4. **Review** with steps 3–6, passing `adopted: true` and `designSystem: "juice"` on
-   every `design_review` call. That skips token-trace and font-denylist (the palette and
-   type are Juice's); no-JS, network, self-containment, blank and overflow still run.
+   every `design_review` call. That skips the colour-token and font-denylist checks (the
+   palette and type are Juice's); no-JS, network, self-containment, blank and overflow
+   still run.
    Give the critic both screenshots, the artifact HTML (for alt text, labels and copy
    below the fold), the person's request and facts, and this rubric instead of the one
    in step 4: broken or overlapping layout, overflow, unreadable contrast, missing alt
