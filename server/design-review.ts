@@ -157,7 +157,7 @@ const designReviewTool: McpToolDefinition = {
         designSystem: { type: 'string', description: 'Name of the committed design system (for the trace; informational).' },
         adopted: {
           type: 'boolean',
-          description: 'true when the artifact is a finished page you adopted from a design model (e.g. a Juice generation) instead of authoring it. Skips the design-system conformance checks (colour literals, :root block, font-denylist) and the no-JS policy, so the page keeps its scripts; network, self-containment, undeclared-token and render checks still run. Fixed per id by its first call: a different value on a later call is rejected.',
+          description: 'true when the artifact is a finished page you adopted from a design model (e.g. a Juice generation) instead of authoring it. Skips the design-system conformance checks (colour literals, :root block, font-denylist) and the no-JS policy, so the page keeps its scripts, and renders with prefers-reduced-motion so scripted reveals show their settled state; network, self-containment, undeclared-token and render checks still run. Fixed per id by its first call: a different value on a later call is rejected.',
         },
         criticFindings: {
           type: 'array',
@@ -285,7 +285,7 @@ const designReviewTool: McpToolDefinition = {
           return err('shots dir is a symlink — rejected (screenshots must stay inside the run dir).');
         }
       } catch { /* not created yet — renderViewports will mkdir it as a real dir */ }
-      const renders = renderViewports(realArtifact, shotsDir, reviewToken);
+      const renders = renderViewports(realArtifact, shotsDir, reviewToken, { reducedMotion: adopted });
       renderFindings = renders.flatMap((r) => r.findings);
       // Only expose screenshots that actually exist — a failed/timed-out viewport leaves
       // no PNG (it was unlinked pre-render), so it must not appear as a dangling path the

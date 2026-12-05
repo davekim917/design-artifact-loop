@@ -14378,14 +14378,14 @@ function chromiumEnv(outDir) {
   } catch {}
   return { ...process.env, XDG_CONFIG_HOME: xdg, XDG_CACHE_HOME: xdg };
 }
-function measureDom(html, outDir, vpName, width, height) {
+function measureDom(html, outDir, vpName, width, height, extraArgs) {
   const inject = `<script>window.addEventListener('load',function(){` + `var d=document.documentElement,b=document.body;` + `document.title='${MEASURE_SENTINEL}:'+d.scrollWidth+','+d.scrollHeight+','+` + `((b&&b.innerText||'').trim().length)+','+d.clientWidth;});</script>`;
   const stripped = html.replace(/<meta\b[^>]*>/gi, (tag) => /http-equiv\s*=\s*["']?content-security-policy\b/i.test(tag) ? "" : tag);
   const measured = stripped.includes("</body>") ? stripped.replace("</body>", `${inject}</body>`) : stripped + inject;
   const tmp = path.join(outDir, `.measure-${vpName}-${process.pid}-${++measureSeq}.html`);
   try {
     fs.writeFileSync(tmp, measured);
-    const dom = execFileSync(CHROMIUM, [...CHROMIUM_BASE_ARGS, `--window-size=${width},${height}`, "--dump-dom", `file://${tmp}`], { timeout: 15000, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"], env: chromiumEnv(outDir) });
+    const dom = execFileSync(CHROMIUM, [...CHROMIUM_BASE_ARGS, ...extraArgs, `--window-size=${width},${height}`, "--dump-dom", `file://${tmp}`], { timeout: 15000, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"], env: chromiumEnv(outDir) });
     const m = dom.match(new RegExp(`${MEASURE_SENTINEL}:(\\d+),(\\d+),(\\d+),(\\d+)`));
     if (!m)
       return "measurement sentinel missing from the DOM dump";
@@ -14401,7 +14401,8 @@ function measureDom(html, outDir, vpName, width, height) {
     } catch {}
   }
 }
-function renderViewports(htmlPath, outDir, token = "") {
+function renderViewports(htmlPath, outDir, token = "", opts = {}) {
+  const extraArgs = opts.reducedMotion ? ["--force-prefers-reduced-motion"] : [];
   fs.mkdirSync(outDir, { recursive: true });
   const html = fs.readFileSync(htmlPath, "utf-8");
   const results = [];
@@ -14413,6 +14414,7 @@ function renderViewports(htmlPath, outDir, token = "") {
     try {
       execFileSync(CHROMIUM, [
         ...CHROMIUM_BASE_ARGS,
+        ...extraArgs,
         `--window-size=${vp.width},${vp.height}`,
         `--screenshot=${pngPath}`,
         `file://${htmlPath}`
@@ -14421,7 +14423,7 @@ function renderViewports(htmlPath, outDir, token = "") {
       exitOk = false;
     }
     const pngBytes = fs.existsSync(pngPath) ? fs.statSync(pngPath).size : 0;
-    const measured = measureDom(html, outDir, vp.name, vp.width, vp.height);
+    const measured = measureDom(html, outDir, vp.name, vp.width, vp.height, extraArgs);
     const findings = classifyRender({
       viewport: vp.name,
       viewportWidth: vp.width,
@@ -14669,7 +14671,7 @@ var init_design_review = __esm(() => {
           designSystem: { type: "string", description: "Name of the committed design system (for the trace; informational)." },
           adopted: {
             type: "boolean",
-            description: "true when the artifact is a finished page you adopted from a design model (e.g. a Juice generation) instead of authoring it. Skips the design-system conformance checks (colour literals, :root block, font-denylist) and the no-JS policy, so the page keeps its scripts; network, self-containment, undeclared-token and render checks still run. Fixed per id by its first call: a different value on a later call is rejected."
+            description: "true when the artifact is a finished page you adopted from a design model (e.g. a Juice generation) instead of authoring it. Skips the design-system conformance checks (colour literals, :root block, font-denylist) and the no-JS policy, so the page keeps its scripts, and renders with prefers-reduced-motion so scripted reveals show their settled state; network, self-containment, undeclared-token and render checks still run. Fixed per id by its first call: a different value on a later call is rejected."
           },
           criticFindings: {
             type: "array",
@@ -14762,7 +14764,7 @@ var init_design_review = __esm(() => {
             return err("shots dir is a symlink — rejected (screenshots must stay inside the run dir).");
           }
         } catch {}
-        const renders = renderViewports(realArtifact, shotsDir, reviewToken);
+        const renders = renderViewports(realArtifact, shotsDir, reviewToken, { reducedMotion: adopted });
         renderFindings = renders.flatMap((r) => r.findings);
         screenshotPaths = renders.map((r) => r.pngPath).filter((p) => fs3.existsSync(p));
       }

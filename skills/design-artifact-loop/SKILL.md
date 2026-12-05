@@ -57,8 +57,9 @@ it the same way; don't call Juice again.
    in step 4: broken or overlapping layout, overflow, unreadable contrast, missing alt
    text or labels, broken images, and any price, name, date or claim the person did not
    give or that contradicts them. Accessibility and fact defects are `high`. Not taste.
-   A blank canvas or a mid-animation frame is how a still capture shows script-drawn
-   parts: not a defect by itself, but tell the person those parts weren't checked.
+   The render asks for reduced motion, so a page that honours it shows its settled
+   state. A blank canvas or a mid-animation frame is how a still capture shows other
+   script-drawn parts: not a defect by itself, but tell the person they weren't checked.
 5. **Fix only those defects.** Put the person's fact in place of a wrong one and change
    nothing around it; an invented fact they never gave comes out, and you say so. Never
    restyle: no new fonts, colours, spacing, copy, sections or layout. A contrast or

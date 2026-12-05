@@ -159,7 +159,7 @@ let measureSeq = 0;
  * copy in the sandbox. Returns the failure reason as a string if anything fails, which
  * classifyRender turns into a `measure-failed:` finding.
  */
-function measureDom(html: string, outDir: string, vpName: string, width: number, height: number): DomMetrics | string {
+function measureDom(html: string, outDir: string, vpName: string, width: number, height: number, extraArgs: string[]): DomMetrics | string {
   const inject =
     `<script>window.addEventListener('load',function(){`
     + `var d=document.documentElement,b=document.body;`
@@ -184,7 +184,7 @@ function measureDom(html: string, outDir: string, vpName: string, width: number,
       CHROMIUM,
       // probe at the SAME height as the screenshot viewport so scrollHeight is comparable
       // to viewportHeight (Codex P2: 900 ≠ the 844 mobile height ⇒ missed render-blank:mobile)
-      [...CHROMIUM_BASE_ARGS, `--window-size=${width},${height}`, '--dump-dom', `file://${tmp}`],
+      [...CHROMIUM_BASE_ARGS, ...extraArgs, `--window-size=${width},${height}`, '--dump-dom', `file://${tmp}`],
       { timeout: 15_000, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'], env: chromiumEnv(outDir) },
     );
     const m = dom.match(new RegExp(`${MEASURE_SENTINEL}:(\\d+),(\\d+),(\\d+),(\\d+)`));
@@ -208,7 +208,9 @@ function measureDom(html: string, outDir: string, vpName: string, width: number,
  * measured via an injected-script + --dump-dom pass so the overflow/empty-DOM checks
  * actually fire in production; when the measure pass fails the round gets a `measure-failed:` finding.
  */
-export function renderViewports(htmlPath: string, outDir: string, token = ''): ViewportRender[] {
+export function renderViewports(htmlPath: string, outDir: string, token = '', opts: { reducedMotion?: boolean } = {}): ViewportRender[] {
+  // An adopted page's scripted reveals would otherwise be captured mid-animation, hiding real content.
+  const extraArgs = opts.reducedMotion ? ['--force-prefers-reduced-motion'] : [];
   fs.mkdirSync(outDir, { recursive: true });
   const html = fs.readFileSync(htmlPath, 'utf-8');
   const results: ViewportRender[] = [];
@@ -229,6 +231,7 @@ export function renderViewports(htmlPath: string, outDir: string, token = ''): V
         CHROMIUM,
         [
           ...CHROMIUM_BASE_ARGS,
+          ...extraArgs,
           `--window-size=${vp.width},${vp.height}`,
           `--screenshot=${pngPath}`,
           `file://${htmlPath}`,
@@ -239,7 +242,7 @@ export function renderViewports(htmlPath: string, outDir: string, token = ''): V
       exitOk = false;
     }
     const pngBytes = fs.existsSync(pngPath) ? fs.statSync(pngPath).size : 0;
-    const measured = measureDom(html, outDir, vp.name, vp.width, vp.height);
+    const measured = measureDom(html, outDir, vp.name, vp.width, vp.height, extraArgs);
     const findings = classifyRender({
       viewport: vp.name, viewportWidth: vp.width, viewportHeight: vp.height, exitOk, pngBytes,
       ...(typeof measured === 'string' ? { measureError: measured } : { dom: measured }),
