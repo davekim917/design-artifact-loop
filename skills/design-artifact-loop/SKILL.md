@@ -36,11 +36,12 @@ it the same way; don't call Juice again.
    is pending), then `get_generation_download_url` and `curl -fsSL` the HTML to
    `<loop-root>/<id>/artifact.html`. Never retype it. A failed download is a Juice
    failure (below), never an artifact.
-3. **Make it reviewable without changing how it looks.** By script, inline every
-   external image and font (Google Fonts excepted) as a `data:` URI: the render can't
-   reach other hosts, and delivery is one file. Remove any `<script>`; if content was
-   hidden until a script revealed it, make it visible in CSS. Fetch only `https` URLs;
-   if an asset won't download, say so rather than ship a broken image.
+3. **Make it reviewable without changing how it looks.** By script, inline the page's
+   images as `data:` URIs: the render can't reach other hosts, and delivery is one file.
+   Their URLs are `artifacts.assets` from `get_generation` with `include_artifacts:
+   true`; fetch only those, following redirects, and if one won't download, say so rather
+   than ship a broken image. Remove any `<script>`; if content was hidden until a script
+   revealed it, make it visible in CSS.
 4. **Review** with steps 3–6, passing `adopted: true` and `designSystem: "juice"` on
    every `design_review` call. That skips the colour-token and font-denylist checks (the
    palette and type are Juice's); no-JS, network, self-containment, blank and overflow
