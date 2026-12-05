@@ -86,4 +86,10 @@ describe('classifyRender — blank/overflow thresholds', () => {
     expect(m?.severity).toBe('high');
     expect(m?.message).toContain('ENOBUFS');
   });
+  it('test_measure_failure_reported_alongside_a_failed_screenshot', () => {
+    const f = classifyRender({
+      viewport: 'mobile', viewportWidth: 390, viewportHeight: 844, exitOk: false, pngBytes: 0, measureError: 'measure pass failed: ETIMEDOUT',
+    });
+    expect(f.map((x) => x.id).sort()).toEqual(['measure-failed:mobile', 'render-blank:mobile']);
+  });
 });

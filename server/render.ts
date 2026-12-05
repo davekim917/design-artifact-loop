@@ -78,7 +78,7 @@ export function classifyRender(s: RenderSignals): Finding[] {
   // headless chromium flooring a small --window-size (or the no-viewport-meta ~980 fallback),
   // which otherwise false-positived every page against the requested width. Falls back to
   // viewportWidth when clientWidth is absent (older callers/tests). See DomMetrics.clientWidth.
-  if (s.dom === undefined && s.exitOk) {
+  if (s.dom === undefined && s.measureError !== undefined) {
     out.push({
       id: `measure-failed:${s.viewport}`,
       severity: 'high',

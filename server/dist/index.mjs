@@ -14352,7 +14352,7 @@ function classifyRender(s) {
       message: `Render at ${s.viewport} is blank/failed (exit=${s.exitOk}, ${s.pngBytes}B` + (domBlank ? ", empty DOM" : "") + ")."
     });
   }
-  if (s.dom === undefined && s.exitOk) {
+  if (s.dom === undefined && s.measureError !== undefined) {
     out.push({
       id: `measure-failed:${s.viewport}`,
       severity: "high",

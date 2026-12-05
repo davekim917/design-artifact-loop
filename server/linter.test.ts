@@ -278,7 +278,8 @@ describe('lintArtifact — supplement checks', () => {
     const page = `<style>body{background:#f4efe6;color:#1d1a16}h1{font-family:"Inter",sans-serif}`
       + `.k{--ink:1px;margin:var(--inkk)}</style>`
       + `<h1 onclick="go()">Hi</h1><img src="https://cdn.design.test/hero.jpg"><img src="./local.png">`
-      + `<script>x()</script><script src="https://js.design.test/three.js"></script>`;
+      + `<script>x()</script><script src="https://js.design.test/three.js"></script>`
+      + `<script defer src="data:text/javascript;base64,eA=="></script>`;
     const ids = (f: { id: string }[]) => f.map((x) => x.id);
     expect(new Set(ids(lintArtifact(page, { adopted: true })))).toEqual(
       new Set(['network:cdn.design.test', 'network:js.design.test', 'self-contained:./local.png', 'token-trace:undeclared:--inkk']),
