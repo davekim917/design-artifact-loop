@@ -9,6 +9,7 @@
  * 1440x900 + 390x844, PNG output.
  */
 import { execFileSync } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type { Finding } from './linter.js';
@@ -146,54 +147,68 @@ function chromiumEnv(outDir: string): NodeJS.ProcessEnv {
 
 const MEASURE_SENTINEL = '__NC_DR__';
 
+/** argv for one chromium pass; adopted pages render with reduced motion so scripted reveals show their settled state. */
+export function chromiumArgs(o: { width: number; height: number; adopted: boolean; screenshot?: string; url: string }): string[] {
+  return [
+    ...CHROMIUM_BASE_ARGS,
+    ...(o.adopted ? ['--force-prefers-reduced-motion'] : []),
+    `--window-size=${o.width},${o.height}`,
+    o.screenshot ? `--screenshot=${o.screenshot}` : '--dump-dom',
+    o.url,
+  ];
+}
+
+/**
+ * The throwaway copy the measure pass loads: the artifact plus a script that writes the metrics,
+ * tagged with a per-run nonce, into <title>. A hand-made artifact's CSP <meta> is dropped so it
+ * can't block that script; an adopted page keeps its CSP, because its own scripts run under it in
+ * the screenshot and in delivery, and the measured layout must be that one.
+ */
+export function measureCopy(html: string, nonce: string, adopted: boolean): string {
+  const inject =
+    `<script>window.addEventListener('load',function(){`
+    + `var d=document.documentElement,b=document.body;`
+    + `document.title='${MEASURE_SENTINEL}-${nonce}:'+d.scrollWidth+','+d.scrollHeight+','+`
+    + `((b&&b.innerText||'').trim().length)+','+d.clientWidth;});</script>`;
+  const base = adopted
+    ? html
+    : html.replace(/<meta\b[^>]*>/gi, (tag) =>
+      /http-equiv\s*=\s*["']?content-security-policy\b/i.test(tag) ? '' : tag,
+    );
+  return base.includes('</body>') ? base.replace('</body>', `${inject}</body>`) : base + inject;
+}
+
+/** Metrics from a DOM dump, accepted only under this run's nonce; a reason string otherwise. */
+export function parseMeasurement(dom: string, nonce: string): DomMetrics | string {
+  const m = dom.match(new RegExp(`${MEASURE_SENTINEL}-${nonce}:(\\d+),(\\d+),(\\d+),(\\d+)`));
+  if (!m) return 'measurement sentinel missing from the DOM dump';
+  const [scrollWidth, scrollHeight, textLen, clientWidth] = [m[1], m[2], m[3], m[4]].map((n) => parseInt(n, 10));
+  return { scrollWidth, scrollHeight, textLen, clientWidth };
+}
+
 // Monotonic suffix so each render call's throwaway measure file is unique even for
 // overlapping calls on the same id/token/viewport (Codex P2): otherwise one call's
 // `finally` unlink could delete a file another call is mid-`--dump-dom` on.
 let measureSeq = 0;
 
 /**
- * Measure layout metrics at `width` by rendering a COPY of the artifact with a tiny
- * measurement script injected. The
- * script writes scrollWidth,scrollHeight,textLen into <title>; we read it back via
- * `--dump-dom` (which waits for load). The injected script runs only in this throwaway
- * copy in the sandbox. Returns the failure reason as a string if anything fails, which
- * classifyRender turns into a `measure-failed:` finding.
+ * Measure layout metrics at `width` by loading measureCopy() with --dump-dom (which waits for
+ * load). Returns the failure reason as a string if anything fails, which classifyRender turns
+ * into a `measure-failed:` finding.
  */
-function measureDom(html: string, outDir: string, vpName: string, width: number, height: number, extraArgs: string[]): DomMetrics | string {
-  const inject =
-    `<script>window.addEventListener('load',function(){`
-    + `var d=document.documentElement,b=document.body;`
-    + `document.title='${MEASURE_SENTINEL}:'+d.scrollWidth+','+d.scrollHeight+','+`
-    + `((b&&b.innerText||'').trim().length)+','+d.clientWidth;});</script>`;
-  // Strip any Content-Security-Policy <meta> from the THROWAWAY measure copy (Codex P2):
-  // a `script-src 'none'` CSP would block the sentinel script, making measureDom return
-  // null and silently skip the overflow/blank checks. The artifact itself (screenshot +
-  // lint) is untouched; CSP in a static artifact is harmless and only blinds our probe.
-  // Match is attribute-ORDER-independent: a <meta> is dropped if it carries BOTH an
-  // http-equiv=content-security-policy and any content= (the content may precede http-equiv).
-  const stripped = html.replace(/<meta\b[^>]*>/gi, (tag) =>
-    /http-equiv\s*=\s*["']?content-security-policy\b/i.test(tag) ? '' : tag,
-  );
-  const measured = stripped.includes('</body>')
-    ? stripped.replace('</body>', `${inject}</body>`)
-    : stripped + inject;
+function measureDom(html: string, outDir: string, vpName: string, width: number, height: number, adopted: boolean): DomMetrics | string {
+  const nonce = crypto.randomBytes(8).toString('hex');
   const tmp = path.join(outDir, `.measure-${vpName}-${process.pid}-${++measureSeq}.html`);
   try {
-    fs.writeFileSync(tmp, measured);
+    fs.writeFileSync(tmp, measureCopy(html, nonce, adopted));
     const dom = execFileSync(
       CHROMIUM,
       // probe at the SAME height as the screenshot viewport so scrollHeight is comparable
       // to viewportHeight (Codex P2: 900 ≠ the 844 mobile height ⇒ missed render-blank:mobile)
-      [...CHROMIUM_BASE_ARGS, ...extraArgs, `--window-size=${width},${height}`, '--dump-dom', `file://${tmp}`],
+      chromiumArgs({ width, height, adopted, url: `file://${tmp}` }),
       { timeout: 15_000, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'], env: chromiumEnv(outDir) },
     );
-    const m = dom.match(new RegExp(`${MEASURE_SENTINEL}:(\\d+),(\\d+),(\\d+),(\\d+)`));
-    if (!m) return 'measurement sentinel missing from the DOM dump';
-    const [scrollWidth, scrollHeight, textLen, clientWidth] = [m[1], m[2], m[3], m[4]].map((n) =>
-      parseInt(n, 10),
-    );
-    if (![scrollWidth, scrollHeight, textLen, clientWidth].every(Number.isFinite)) return 'non-numeric measurement';
-    return { scrollWidth, scrollHeight, textLen, clientWidth };
+    return parseMeasurement(dom, nonce);
   } catch (e) {
     return `measure pass failed: ${(e as NodeJS.ErrnoException).code ?? (e instanceof Error ? e.message : String(e))}`;
   } finally {
@@ -208,9 +223,8 @@ function measureDom(html: string, outDir: string, vpName: string, width: number,
  * measured via an injected-script + --dump-dom pass so the overflow/empty-DOM checks
  * actually fire in production; when the measure pass fails the round gets a `measure-failed:` finding.
  */
-export function renderViewports(htmlPath: string, outDir: string, token = '', opts: { reducedMotion?: boolean } = {}): ViewportRender[] {
-  // An adopted page's scripted reveals would otherwise be captured mid-animation, hiding real content.
-  const extraArgs = opts.reducedMotion ? ['--force-prefers-reduced-motion'] : [];
+export function renderViewports(htmlPath: string, outDir: string, token = '', opts: { adopted?: boolean } = {}): ViewportRender[] {
+  const adopted = opts.adopted === true;
   fs.mkdirSync(outDir, { recursive: true });
   const html = fs.readFileSync(htmlPath, 'utf-8');
   const results: ViewportRender[] = [];
@@ -229,20 +243,14 @@ export function renderViewports(htmlPath: string, outDir: string, token = '', op
     try {
       execFileSync(
         CHROMIUM,
-        [
-          ...CHROMIUM_BASE_ARGS,
-          ...extraArgs,
-          `--window-size=${vp.width},${vp.height}`,
-          `--screenshot=${pngPath}`,
-          `file://${htmlPath}`,
-        ],
+        chromiumArgs({ width: vp.width, height: vp.height, adopted, screenshot: pngPath, url: `file://${htmlPath}` }),
         { stdio: 'ignore', timeout: 30_000, env: chromiumEnv(outDir) },
       );
     } catch {
       exitOk = false;
     }
     const pngBytes = fs.existsSync(pngPath) ? fs.statSync(pngPath).size : 0;
-    const measured = measureDom(html, outDir, vp.name, vp.width, vp.height, extraArgs);
+    const measured = measureDom(html, outDir, vp.name, vp.width, vp.height, adopted);
     const findings = classifyRender({
       viewport: vp.name, viewportWidth: vp.width, viewportHeight: vp.height, exitOk, pngBytes,
       ...(typeof measured === 'string' ? { measureError: measured } : { dom: measured }),

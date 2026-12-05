@@ -33,21 +33,21 @@ it the same way; don't call Juice again.
    their own words plus only the facts they gave (names, prices, dates, any look they
    asked for). Add no style, palette, sections or imagery of your own.
 2. **Fetch.** `wait_for_generation` until `status` is `completed` (call again while it
-   is pending), then `get_generation_download_url` and `curl -fsSL` the HTML to
-   `<loop-root>/<id>/artifact.html`. Never retype it. A failed download is a Juice
-   failure (below), never an artifact.
+   is pending), then `get_generation_download_url` and download the HTML to
+   `<loop-root>/<id>/artifact.html` by the fetch rule in step 3. Never retype it. A failed
+   download is a Juice failure (below), never an artifact.
 3. **Make it reviewable without changing how it looks.** Keep its scripts. By script,
    inline what it loads from other hosts (Google Fonts excepted) as `data:` URIs: images,
    and each `<script src>` as `data:text/javascript;base64,…` with its other attributes
    kept, so `defer`, `async` and `type="module"` still run when they did. The render
-   can't reach other hosts, and delivery is one file. Fetch with `curl -fsS --proto
-   =https` and no `-L`: images only from `artifacts.assets` (`get_generation` with
-   `include_artifacts: true`) and only on `tryjuice.ai` or a subdomain, scripts only from
-   the page's own `<script src>` URLs. On a 3xx, follow `%{redirect_url}` yourself only
-   when it is `https` on the same allowed host set (for a script, the host the page
-   named); refuse any other. If something can't be
-   inlined (a refused redirect, a module `import` from a URL), tell the person plainly
-   that the design needs it and that part wasn't verified.
+   can't reach other hosts, and delivery is one file. **Fetch rule:** `curl -fsS --proto
+   =https` and no `-L`; on a 3xx, follow `%{redirect_url}` yourself only when it is
+   `https` on the same hostname as the URL you asked for, and refuse any other. Images
+   come only from `artifacts.assets` (`get_generation` with `include_artifacts: true`)
+   on `tryjuice.ai` or a subdomain; scripts only from the page's own `<script src>` URLs.
+   If something can't be inlined (a refused redirect, a module `import` from a URL, a
+   `script-url:` finding), tell the person plainly that the design needs it and that
+   part wasn't verified.
 4. **Review** with steps 3–6, passing `adopted: true` and `designSystem: "juice"` on
    every `design_review` call. That skips the colour-token, font-denylist and no-JS checks
    (the palette, type and scripts are Juice's); network, self-containment, blank and

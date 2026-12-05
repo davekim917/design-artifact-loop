@@ -14206,6 +14206,7 @@ function lintArtifact(html, opts = {}) {
     findings.push({ id: "no-js:data-html", severity: "high", locus: "data:text/html", message: "data:text/html embeds a separate document (may carry JS) — artifacts must be a single static HTML/CSS file." });
   }
   const FONT_CDN_HOSTS = new Set(["fonts.googleapis.com", "fonts.gstatic.com"]);
+  const NON_FETCH_HOSTS = new Set(["www.w3.org"]);
   const seenHosts = new Set;
   const addHost = (rest) => {
     const host = rest.toLowerCase().split(/[/?#\s]/)[0];
@@ -14234,7 +14235,7 @@ function lintArtifact(html, opts = {}) {
       addHost(m[2]);
   const SRCSET_ATTR = /\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
   for (const m of html.matchAll(SRCSET_ATTR)) {
-    const val = (m[1] ?? m[2] ?? m[3] ?? "").replace(/\bdata:[^,\s]*,[^\s,]*/gi, "");
+    const val = (m[1] ?? m[2] ?? m[3] ?? "").replace(/(^|,)\s*data:[^,\s]*,[^\s,]*/gi, "$1");
     for (const um of val.matchAll(/(?:https?:\/\/|\/\/)([^\s,]+)/gi))
       addHost(um[1]);
   }
@@ -14260,6 +14261,33 @@ function lintArtifact(html, opts = {}) {
     const hm = m[0].match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
     if (hm)
       flagRelative(hm[1] ?? hm[2] ?? hm[3] ?? "");
+  }
+  if (!conform) {
+    const scriptTexts = Array.from(html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi), (m) => {
+      const src = m[1].match(/\bsrc\s*=\s*["']?data:(?:text|application)\/javascript(;base64)?,([^"'\s>]*)/i);
+      if (!src)
+        return m[2];
+      try {
+        return src[1] ? atob(src[2]) : decodeURIComponent(src[2]);
+      } catch {
+        return "";
+      }
+    });
+    const seenScriptHosts = new Set;
+    for (const text of scriptTexts) {
+      for (const um of text.matchAll(/["'`](?:https?:)?\/\/([a-z0-9.-]+)/gi)) {
+        const host = um[1].toLowerCase();
+        if (FONT_CDN_HOSTS.has(host) || NON_FETCH_HOSTS.has(host) || seenScriptHosts.has(host))
+          continue;
+        seenScriptHosts.add(host);
+        findings.push({
+          id: `script-url:${host}`,
+          severity: "high",
+          locus: host,
+          message: `A script names a URL on ${host}; the delivered page may fetch it at runtime. Inline it as a data: URI, or tell the person this part depends on ${host} and was not reviewed.`
+        });
+      }
+    }
   }
   const styleBlocks = Array.from(html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi), (m) => m[1]);
   const styleAttrs = Array.from(html.matchAll(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi), (m) => m[1] ?? m[2] ?? m[3] ?? "");
@@ -14302,7 +14330,7 @@ function lintArtifact(html, opts = {}) {
       message: "CSS references var(--…) tokens but declares no :root{ --token: value } block — commit a concrete design system (lift the :root block from the chosen tokens.css) before styling."
     });
   }
-  if (declared.size > 0) {
+  if (declared.size > 0 || !conform) {
     const seenRef = new Set;
     for (const m of cssText.matchAll(/var\(\s*(--[\w-]+)/g)) {
       const ref = m[1].toLowerCase();
@@ -14338,6 +14366,7 @@ var init_linter = __esm(() => {
 
 // server/render.ts
 import { execFileSync } from "child_process";
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 function classifyRender(s) {
@@ -14378,21 +14407,34 @@ function chromiumEnv(outDir) {
   } catch {}
   return { ...process.env, XDG_CONFIG_HOME: xdg, XDG_CACHE_HOME: xdg };
 }
-function measureDom(html, outDir, vpName, width, height, extraArgs) {
-  const inject = `<script>window.addEventListener('load',function(){` + `var d=document.documentElement,b=document.body;` + `document.title='${MEASURE_SENTINEL}:'+d.scrollWidth+','+d.scrollHeight+','+` + `((b&&b.innerText||'').trim().length)+','+d.clientWidth;});</script>`;
-  const stripped = html.replace(/<meta\b[^>]*>/gi, (tag) => /http-equiv\s*=\s*["']?content-security-policy\b/i.test(tag) ? "" : tag);
-  const measured = stripped.includes("</body>") ? stripped.replace("</body>", `${inject}</body>`) : stripped + inject;
+function chromiumArgs(o) {
+  return [
+    ...CHROMIUM_BASE_ARGS,
+    ...o.adopted ? ["--force-prefers-reduced-motion"] : [],
+    `--window-size=${o.width},${o.height}`,
+    o.screenshot ? `--screenshot=${o.screenshot}` : "--dump-dom",
+    o.url
+  ];
+}
+function measureCopy(html, nonce, adopted) {
+  const inject = `<script>window.addEventListener('load',function(){` + `var d=document.documentElement,b=document.body;` + `document.title='${MEASURE_SENTINEL}-${nonce}:'+d.scrollWidth+','+d.scrollHeight+','+` + `((b&&b.innerText||'').trim().length)+','+d.clientWidth;});</script>`;
+  const base = adopted ? html : html.replace(/<meta\b[^>]*>/gi, (tag) => /http-equiv\s*=\s*["']?content-security-policy\b/i.test(tag) ? "" : tag);
+  return base.includes("</body>") ? base.replace("</body>", `${inject}</body>`) : base + inject;
+}
+function parseMeasurement(dom, nonce) {
+  const m = dom.match(new RegExp(`${MEASURE_SENTINEL}-${nonce}:(\\d+),(\\d+),(\\d+),(\\d+)`));
+  if (!m)
+    return "measurement sentinel missing from the DOM dump";
+  const [scrollWidth, scrollHeight, textLen, clientWidth] = [m[1], m[2], m[3], m[4]].map((n) => parseInt(n, 10));
+  return { scrollWidth, scrollHeight, textLen, clientWidth };
+}
+function measureDom(html, outDir, vpName, width, height, adopted) {
+  const nonce = crypto.randomBytes(8).toString("hex");
   const tmp = path.join(outDir, `.measure-${vpName}-${process.pid}-${++measureSeq}.html`);
   try {
-    fs.writeFileSync(tmp, measured);
-    const dom = execFileSync(CHROMIUM, [...CHROMIUM_BASE_ARGS, ...extraArgs, `--window-size=${width},${height}`, "--dump-dom", `file://${tmp}`], { timeout: 15000, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"], env: chromiumEnv(outDir) });
-    const m = dom.match(new RegExp(`${MEASURE_SENTINEL}:(\\d+),(\\d+),(\\d+),(\\d+)`));
-    if (!m)
-      return "measurement sentinel missing from the DOM dump";
-    const [scrollWidth, scrollHeight, textLen, clientWidth] = [m[1], m[2], m[3], m[4]].map((n) => parseInt(n, 10));
-    if (![scrollWidth, scrollHeight, textLen, clientWidth].every(Number.isFinite))
-      return "non-numeric measurement";
-    return { scrollWidth, scrollHeight, textLen, clientWidth };
+    fs.writeFileSync(tmp, measureCopy(html, nonce, adopted));
+    const dom = execFileSync(CHROMIUM, chromiumArgs({ width, height, adopted, url: `file://${tmp}` }), { timeout: 15000, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"], env: chromiumEnv(outDir) });
+    return parseMeasurement(dom, nonce);
   } catch (e) {
     return `measure pass failed: ${e.code ?? (e instanceof Error ? e.message : String(e))}`;
   } finally {
@@ -14402,7 +14444,7 @@ function measureDom(html, outDir, vpName, width, height, extraArgs) {
   }
 }
 function renderViewports(htmlPath, outDir, token = "", opts = {}) {
-  const extraArgs = opts.reducedMotion ? ["--force-prefers-reduced-motion"] : [];
+  const adopted = opts.adopted === true;
   fs.mkdirSync(outDir, { recursive: true });
   const html = fs.readFileSync(htmlPath, "utf-8");
   const results = [];
@@ -14412,18 +14454,12 @@ function renderViewports(htmlPath, outDir, token = "", opts = {}) {
     fs.rmSync(pngPath, { force: true });
     let exitOk = true;
     try {
-      execFileSync(CHROMIUM, [
-        ...CHROMIUM_BASE_ARGS,
-        ...extraArgs,
-        `--window-size=${vp.width},${vp.height}`,
-        `--screenshot=${pngPath}`,
-        `file://${htmlPath}`
-      ], { stdio: "ignore", timeout: 30000, env: chromiumEnv(outDir) });
+      execFileSync(CHROMIUM, chromiumArgs({ width: vp.width, height: vp.height, adopted, screenshot: pngPath, url: `file://${htmlPath}` }), { stdio: "ignore", timeout: 30000, env: chromiumEnv(outDir) });
     } catch {
       exitOk = false;
     }
     const pngBytes = fs.existsSync(pngPath) ? fs.statSync(pngPath).size : 0;
-    const measured = measureDom(html, outDir, vp.name, vp.width, vp.height, extraArgs);
+    const measured = measureDom(html, outDir, vp.name, vp.width, vp.height, adopted);
     const findings = classifyRender({
       viewport: vp.name,
       viewportWidth: vp.width,
@@ -14498,6 +14534,9 @@ function recordRound(id, roundFindings, baseDir = DEFAULT_BASE_DIR, criticReview
         status: prior.finalStatus,
         mustFixOpen: openFindings(prior).filter((f) => f.severity === "high")
       };
+    }
+    if (prior.rounds.length > 0 && prior.adopted === true !== adopted) {
+      return { state: prior, status: "continue", mustFixOpen: [], modeConflict: true };
     }
     const next = mergeRound(prior, roundFindings, criticReviewed);
     if (prior.rounds.length === 0 && adopted)
@@ -14585,7 +14624,7 @@ var init_state = __esm(() => {
 });
 
 // server/design-review.ts
-import crypto from "crypto";
+import crypto2 from "crypto";
 import fs3 from "fs";
 import path3 from "path";
 function ok(text) {
@@ -14738,7 +14777,7 @@ var init_design_review = __esm(() => {
       } catch (e) {
         return err(`could not read artifact: ${e instanceof Error ? e.message : String(e)}`);
       }
-      const reviewToken = crypto.createHash("sha1").update(html).digest("hex").slice(0, 12);
+      const reviewToken = crypto2.createHash("sha1").update(html).digest("hex").slice(0, 12);
       const prior = readState(id);
       if (prior.finalStatus) {
         return ok(JSON.stringify({
@@ -14764,7 +14803,7 @@ var init_design_review = __esm(() => {
             return err("shots dir is a symlink — rejected (screenshots must stay inside the run dir).");
           }
         } catch {}
-        const renders = renderViewports(realArtifact, shotsDir, reviewToken, { reducedMotion: adopted });
+        const renders = renderViewports(realArtifact, shotsDir, reviewToken, { adopted });
         renderFindings = renders.flatMap((r) => r.findings);
         screenshotPaths = renders.map((r) => r.pngPath).filter((p) => fs3.existsSync(p));
       }
@@ -14774,7 +14813,10 @@ var init_design_review = __esm(() => {
       const critic = criticStale ? [] : criticRaw;
       const criticReviewed = criticReviewedFor(criticToken, reviewToken, args.criticFindings);
       const roundFindings = [...renderFindings, ...lintFindings, ...critic];
-      const { state, status, mustFixOpen } = recordRound(id, roundFindings, DEFAULT_BASE_DIR, criticReviewed, adopted);
+      const { state, status, mustFixOpen, modeConflict } = recordRound(id, roundFindings, DEFAULT_BASE_DIR, criticReviewed, adopted);
+      if (modeConflict) {
+        return err(`This design loop (id="${id}") started with adopted=${state.adopted === true}; pass the same value on every call, or start a new id.`);
+      }
       const round = state.rounds[state.rounds.length - 1].round;
       const open = openFindings(state);
       const result = {

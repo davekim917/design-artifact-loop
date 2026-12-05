@@ -107,7 +107,7 @@ export function recordRound(
   baseDir = DEFAULT_BASE_DIR,
   criticReviewed = false,
   adopted = false,
-): { state: TraceState; status: RunStatus; mustFixOpen: TrackedFinding[] } {
+): { state: TraceState; status: RunStatus; mustFixOpen: TrackedFinding[]; modeConflict?: true } {
   const dir = traceDir(id, baseDir);
   fs.mkdirSync(dir, { recursive: true });
   const lock = path.join(dir, 'trace.lock');
@@ -124,6 +124,9 @@ export function recordRound(
         status: prior.finalStatus,
         mustFixOpen: openFindings(prior).filter((f) => f.severity === 'high'),
       };
+    }
+    if (prior.rounds.length > 0 && (prior.adopted === true) !== adopted) {
+      return { state: prior, status: 'continue', mustFixOpen: [], modeConflict: true };
     }
     const next = mergeRound(prior, roundFindings, criticReviewed);
     if (prior.rounds.length === 0 && adopted) next.adopted = true;

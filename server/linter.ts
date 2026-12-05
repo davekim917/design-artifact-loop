@@ -116,6 +116,8 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   // --host-resolver-rules allowlist (see render.ts) — so an entity-evaded URL cannot fetch
   // regardless of this scan. This check stays a fast advisory pass over plain URL forms.
   const FONT_CDN_HOSTS = new Set(['fonts.googleapis.com', 'fonts.gstatic.com']);
+  // XML namespace identifiers that scripts pass to createElementNS; never fetched.
+  const NON_FETCH_HOSTS = new Set(['www.w3.org']);
   // Capture external resource URLs from src=, <link href>, css url(), @import, srcset.
   // quote-optional throughout (Codex E#4 cycle-2: <img src=https://evil/x> must be caught).
   // addHost takes the post-scheme remainder (host[/path][?query]) and keys by HOST only;
@@ -158,7 +160,7 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   // whole attribute value (quoted or bare), then pull each absolute/protocol-relative URL.
   const SRCSET_ATTR = /\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
   for (const m of html.matchAll(SRCSET_ATTR)) {
-    const val = (m[1] ?? m[2] ?? m[3] ?? '').replace(/\bdata:[^,\s]*,[^\s,]*/gi, '');
+    const val = (m[1] ?? m[2] ?? m[3] ?? '').replace(/(^|,)\s*data:[^,\s]*,[^\s,]*/gi, '$1');
     for (const um of val.matchAll(/(?:https?:\/\/|\/\/)([^\s,]+)/gi)) addHost(um[1]);
   }
   // Relative fetch-bearing subresources break self-containment (Codex P2): delivery sends only
@@ -190,6 +192,35 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   // The render's --host-resolver-rules allowlist blocks the actual egress regardless of construct
   // (render.ts), and the container sandbox bounds an adversarial agent — so these checks would be
   // advisory-only, and decoding entities document-wide reintroduces displayed-code false-positives.
+
+  // ── 2b. Adopted pages keep their scripts, which can fetch at runtime what no static
+  // attribute names. Flag string-literal URLs in script text (inline, or a data: src) whose
+  // host is off the allowlist; URLs a script builds at runtime are not visible here.
+  if (!conform) {
+    const scriptTexts = Array.from(html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi), (m) => {
+      const src = m[1].match(/\bsrc\s*=\s*["']?data:(?:text|application)\/javascript(;base64)?,([^"'\s>]*)/i);
+      if (!src) return m[2];
+      try {
+        return src[1] ? atob(src[2]) : decodeURIComponent(src[2]);
+      } catch {
+        return '';
+      }
+    });
+    const seenScriptHosts = new Set<string>();
+    for (const text of scriptTexts) {
+      for (const um of text.matchAll(/["'`](?:https?:)?\/\/([a-z0-9.-]+)/gi)) {
+        const host = um[1].toLowerCase();
+        if (FONT_CDN_HOSTS.has(host) || NON_FETCH_HOSTS.has(host) || seenScriptHosts.has(host)) continue;
+        seenScriptHosts.add(host);
+        findings.push({
+          id: `script-url:${host}`,
+          severity: 'high',
+          locus: host,
+          message: `A script names a URL on ${host}; the delivered page may fetch it at runtime. Inline it as a data: URI, or tell the person this part depends on ${host} and was not reviewed.`,
+        });
+      }
+    }
+  }
 
   // ── 3. :root token-trace (A8): EVERY colour literal outside :root must come from a
   // token via var(--…). Scan only CSS CONTEXTS — `<style>` block bodies + `style="…"`
@@ -261,7 +292,7 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   // Every referenced token must be DECLARED somewhere — a typo'd/undeclared var() silently
   // falls back (or drops), so a non-conforming artifact would otherwise pass (Codex P2). Only
   // when ≥1 token is declared; otherwise the no-root finding already covers "no system at all".
-  if (declared.size > 0) {
+  if (declared.size > 0 || !conform) {
     const seenRef = new Set<string>();
     for (const m of cssText.matchAll(/var\(\s*(--[\w-]+)/g)) {
       const ref = m[1].toLowerCase();

@@ -288,6 +288,23 @@ describe('lintArtifact — supplement checks', () => {
       expect.arrayContaining(['no-js:script', 'no-js:inline-handler', 'token-trace:#f4efe6', 'font-denylist:Inter', 'network:cdn.design.test']),
     );
   });
+  it('test_srcset_https_url_with_data_host_still_flagged', () => {
+    const f = lintArtifact(`<img srcset="https://data:443/images/hero,wide.png 1x">`);
+    expect(f.map((x) => x.id)).toContain('network:data:443');
+  });
+  it('test_adopted_undeclared_token_flagged_with_no_declarations', () => {
+    const page = `<style>.panel{width:var(--panel-width)}</style><div class="panel">x</div>`;
+    expect(lintArtifact(page, { adopted: true }).map((x) => x.id)).toEqual(['token-trace:undeclared:--panel-width']);
+    expect(lintArtifact(page).map((x) => x.id)).toEqual(['token-trace:no-root']);
+  });
+  it('test_adopted_script_literal_urls_off_allowlist_flagged', () => {
+    const encoded = btoa(`new Image().src = "https://cdn2.design.test/y.jpg";`);
+    const page = `<script>btn.onclick = () => fetch('https://cdn.design.test/x.jpg');`
+      + `document.createElementNS('http://www.w3.org/2000/svg', 'svg'); link.href = 'https://fonts.googleapis.com/css2';</script>`
+      + `<script defer src="data:text/javascript;base64,${encoded}"></script>`;
+    expect(lintArtifact(page, { adopted: true }).map((x) => x.id).sort()).toEqual(['script-url:cdn.design.test', 'script-url:cdn2.design.test']);
+    expect(lintArtifact(page).some((x) => x.id.startsWith('script-url:'))).toBe(false);
+  });
   it('test_srcset_inline_data_uri_not_a_network_host', () => {
     const f = lintArtifact(`<img srcset="data:image/png;base64,iVBORw0KGgo//8AAA 1x, https://cdn.design.test/b.png 2x">`);
     expect(f.filter((x) => x.id.startsWith('network:')).map((x) => x.id)).toEqual(['network:cdn.design.test']);

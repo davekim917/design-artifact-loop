@@ -285,7 +285,7 @@ const designReviewTool: McpToolDefinition = {
           return err('shots dir is a symlink — rejected (screenshots must stay inside the run dir).');
         }
       } catch { /* not created yet — renderViewports will mkdir it as a real dir */ }
-      const renders = renderViewports(realArtifact, shotsDir, reviewToken, { reducedMotion: adopted });
+      const renders = renderViewports(realArtifact, shotsDir, reviewToken, { adopted });
       renderFindings = renders.flatMap((r) => r.findings);
       // Only expose screenshots that actually exist — a failed/timed-out viewport leaves
       // no PNG (it was unlinked pre-render), so it must not appear as a dangling path the
@@ -306,7 +306,10 @@ const designReviewTool: McpToolDefinition = {
     const roundFindings: Finding[] = [...renderFindings, ...lintFindings, ...critic];
 
     // E#7: the whole read → merge → decide → write is one locked transaction.
-    const { state, status, mustFixOpen } = recordRound(id, roundFindings, DEFAULT_BASE_DIR, criticReviewed, adopted);
+    const { state, status, mustFixOpen, modeConflict } = recordRound(id, roundFindings, DEFAULT_BASE_DIR, criticReviewed, adopted);
+    if (modeConflict) {
+      return err(`This design loop (id="${id}") started with adopted=${state.adopted === true}; pass the same value on every call, or start a new id.`);
+    }
     const round = state.rounds[state.rounds.length - 1].round;
     const open = openFindings(state);
 
