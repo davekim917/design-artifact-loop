@@ -205,7 +205,7 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   if (!conform) {
     const scriptTexts: string[] = [];
     for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
-      const src = m[1].match(/\bsrc\s*=\s*(?:"(data:[^"]*)"|'(data:[^']*)'|(data:[^\s>]+))/i);
+      const src = m[1].match(/(?<![-\w])src\s*=\s*(?:"(data:[^"]*)"|'(data:[^']*)'|(data:[^\s>]+))/i);
       if (!src) {
         scriptTexts.push(m[2]);
         continue;

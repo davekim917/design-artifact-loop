@@ -313,6 +313,11 @@ describe('lintArtifact — supplement checks', () => {
       'script-url:cdn3.design.test', 'script-url:undecodable-data-script',
     ]);
   });
+  it('test_adopted_data_script_scans_src_not_data_src', () => {
+    const real = btoa(`fetch("https://cdn4.design.test/w.jpg")`);
+    const page = `<script data-src="data:text/javascript;base64,${btoa('1')}" src="data:text/javascript;base64,${real}"></script>`;
+    expect(lintArtifact(page, { adopted: true }).map((x) => x.id)).toEqual(['script-url:cdn4.design.test']);
+  });
   it('test_adopted_w3_exemption_covers_only_namespace_identifiers', () => {
     const page = `<script>document.createElementNS('http://www.w3.org/2000/svg', 'svg');`
       + `el.setAttributeNS("http://www.w3.org/1999/xlink", 'href', '#a'); img.src = 'https://www.w3.org/assets/logo.png';</script>`;
