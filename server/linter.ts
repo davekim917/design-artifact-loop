@@ -38,6 +38,12 @@ export interface LintOpts {
    * Defaults to `font-justified`.
    */
   fontJustificationMarker?: string;
+  /**
+   * `false` skips the design-system conformance checks (token-trace, font-denylist) for a page
+   * the loop adopted rather than authored, whose palette and type are not the agent's to change.
+   * Safety (no-JS, network) and self-containment checks always run.
+   */
+  conformance?: boolean;
 }
 
 /** Convergent AI-tell typefaces (mirrors impeccable's overused-font set). */
@@ -182,6 +188,8 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   // The render's --host-resolver-rules allowlist blocks the actual egress regardless of construct
   // (render.ts), and the container sandbox bounds an adversarial agent — so these checks would be
   // advisory-only, and decoding entities document-wide reintroduces displayed-code false-positives.
+
+  if (opts.conformance === false) return findings;
 
   // ── 3. :root token-trace (A8): EVERY colour literal outside :root must come from a
   // token via var(--…). Scan only CSS CONTEXTS — `<style>` block bodies + `style="…"`

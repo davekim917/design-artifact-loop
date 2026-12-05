@@ -274,6 +274,13 @@ describe('lintArtifact — supplement checks', () => {
     const f = lintArtifact(`<style>:root{--fg:#000}.a{color:transparent}.b{background:inherit}.c{color:var(--fg)}</style>`);
     expect(f.some((x) => x.id.startsWith('token-trace:'))).toBe(false);
   });
+  it('test_adopted_page_skips_conformance_keeps_safety', () => {
+    const page = `<style>body{background:#f4efe6;color:#1d1a16}h1{font-family:"Inter",sans-serif}</style>`
+      + `<h1>Hi</h1><img src="https://cdn.design.test/hero.jpg"><img src="./local.png"><script>x()</script>`;
+    const ids = (f: { id: string }[]) => f.map((x) => x.id.split(':')[0]);
+    expect(new Set(ids(lintArtifact(page, { conformance: false })))).toEqual(new Set(['no-js', 'network', 'self-contained']));
+    expect(ids(lintArtifact(page))).toEqual(expect.arrayContaining(['token-trace', 'font-denylist', 'network']));
+  });
   it('test_gradient_keyword_not_false_positive', () => {
     // the gradient function name must not be mistaken for a named colour
     expect(lintArtifact(`<style>:root{--a:#111;--b:#222}.x{background:linear-gradient(90deg,var(--a),var(--b))}</style>`).some((x) => x.id.startsWith('token-trace:'))).toBe(false);

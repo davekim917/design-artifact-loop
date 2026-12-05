@@ -155,6 +155,10 @@ const designReviewTool: McpToolDefinition = {
         id: { type: 'string', description: `Stable run id (alphanumeric, \`_\`/\`-\`, NO dots); state/screenshots live under ${ALLOWED_ROOT}/<id>/.` },
         artifactPath: { type: 'string', description: 'Path to the single self-contained HTML artifact (must be under the run dir).' },
         designSystem: { type: 'string', description: 'Name of the committed design system (for the trace; informational).' },
+        adopted: {
+          type: 'boolean',
+          description: 'true when the artifact is a finished page you adopted from a design model (e.g. a Juice generation) instead of authoring it. Skips the design-system conformance checks (token-trace, font-denylist); no-JS, network, self-containment and render checks still run. Pass it on every call for that id.',
+        },
         criticFindings: {
           type: 'array',
           description: 'Findings from the L1 taste critic you ran on the screenshot of THIS artifact version (the critic must READ the screenshot PNG for vision). Each: {id?, severity, locus, message}.',
@@ -172,6 +176,7 @@ const designReviewTool: McpToolDefinition = {
     const id = typeof args.id === 'string' ? args.id : '';
     const artifactPath = typeof args.artifactPath === 'string' ? args.artifactPath : '';
     const designSystem = typeof args.designSystem === 'string' ? args.designSystem : undefined;
+    const adopted = args.adopted === true;
     // E#1: no dots — reject '.', '..', and any dotted id that path.join would normalize past the root.
     if (!id || !/^[a-zA-Z0-9_-]+$/.test(id)) return err('A valid `id` (alphanumeric, `_` or `-`, no dots) is required.');
     if (!artifactPath) return err('`artifactPath` is required.');
@@ -260,7 +265,7 @@ const designReviewTool: McpToolDefinition = {
     // network construct, do NOT feed it to chromium — rendering it would execute the script
     // / issue the fetch (violating the no-JS/no-egress guarantee) precisely for the artifacts
     // the lockdown exists to catch. Render only once the artifact is script/egress-clean.
-    const lintFindings = lintArtifact(html);
+    const lintFindings = lintArtifact(html, { conformance: !adopted });
     const renderUnsafe = lintFindings.some(
       (f) => f.severity === 'high' && (f.id.startsWith('no-js:') || f.id.startsWith('network:')),
     );
@@ -306,6 +311,7 @@ const designReviewTool: McpToolDefinition = {
       round,
       status,
       designSystem,
+      ...(adopted ? { adopted } : {}),
       reviewToken,
       findings: open,
       mustFixOpen,
