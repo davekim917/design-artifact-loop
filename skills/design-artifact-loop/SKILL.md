@@ -40,8 +40,8 @@ it the same way; don't call Juice again.
    inline what it loads from other hosts (Google Fonts excepted) as `data:` URIs: images,
    and each `<script src>` as `data:text/javascript;base64,…` with its other attributes
    kept, so `defer`, `async` and `type="module"` still run when they did. The render
-   can't reach other hosts, and delivery is one file. **Fetch rule:** `curl -fsS --proto
-   =https` and no `-L`; on a 3xx, follow `%{redirect_url}` yourself only when it is
+   can't reach other hosts, and delivery is one file. **Fetch rule:** `curl -q -fsS --proto
+   =https` (`-q` first, so no `.curlrc` can turn redirects back on) and no `-L`; on a 3xx, follow `%{redirect_url}` yourself only when it is
    `https` on the same hostname as the URL you asked for, and refuse any other. Images
    come only from `artifacts.assets` (`get_generation` with `include_artifacts: true`)
    on `tryjuice.ai` or a subdomain; scripts only from the page's own `<script src>` URLs.

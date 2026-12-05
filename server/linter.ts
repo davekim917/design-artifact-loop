@@ -116,8 +116,14 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   // --host-resolver-rules allowlist (see render.ts) — so an entity-evaded URL cannot fetch
   // regardless of this scan. This check stays a fast advisory pass over plain URL forms.
   const FONT_CDN_HOSTS = new Set(['fonts.googleapis.com', 'fonts.gstatic.com']);
-  // XML namespace identifiers that scripts pass to createElementNS; never fetched.
-  const NON_FETCH_HOSTS = new Set(['www.w3.org']);
+  // XML namespace identifiers (createElementNS, setAttributeNS): names, never fetched.
+  const XML_NAMESPACE_URIS = new Set([
+    'http://www.w3.org/2000/svg',
+    'http://www.w3.org/1999/xlink',
+    'http://www.w3.org/1999/xhtml',
+    'http://www.w3.org/2000/xmlns/',
+    'http://www.w3.org/XML/1998/namespace',
+  ]);
   // Capture external resource URLs from src=, <link href>, css url(), @import, srcset.
   // quote-optional throughout (Codex E#4 cycle-2: <img src=https://evil/x> must be caught).
   // addHost takes the post-scheme remainder (host[/path][?query]) and keys by HOST only;
@@ -197,20 +203,34 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   // attribute names. Flag string-literal URLs in script text (inline, or a data: src) whose
   // host is off the allowlist; URLs a script builds at runtime are not visible here.
   if (!conform) {
-    const scriptTexts = Array.from(html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi), (m) => {
-      const src = m[1].match(/\bsrc\s*=\s*["']?data:(?:text|application)\/javascript(;base64)?,([^"'\s>]*)/i);
-      if (!src) return m[2];
-      try {
-        return src[1] ? atob(src[2]) : decodeURIComponent(src[2]);
-      } catch {
-        return '';
+    const scriptTexts: string[] = [];
+    for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+      const src = m[1].match(/\bsrc\s*=\s*(?:"(data:[^"]*)"|'(data:[^']*)'|(data:[^\s>]+))/i);
+      if (!src) {
+        scriptTexts.push(m[2]);
+        continue;
       }
-    });
+      const url = src[1] ?? src[2] ?? src[3];
+      const comma = url.indexOf(',');
+      const params = url.slice(5, comma < 0 ? 5 : comma).split(';').map((p) => p.trim().toLowerCase());
+      try {
+        if (comma < 0) throw new Error('no payload');
+        const payload = url.slice(comma + 1);
+        scriptTexts.push(params.includes('base64') ? atob(payload.replace(/\s+/g, '')) : decodeURIComponent(payload));
+      } catch {
+        findings.push({
+          id: 'script-url:undecodable-data-script',
+          severity: 'high',
+          locus: url.slice(0, 40),
+          message: 'A data: script could not be decoded, so the URLs it may fetch were not checked. Re-encode it as data:text/javascript;base64,…',
+        });
+      }
+    }
     const seenScriptHosts = new Set<string>();
     for (const text of scriptTexts) {
-      for (const um of text.matchAll(/["'`](?:https?:)?\/\/([a-z0-9.-]+)/gi)) {
-        const host = um[1].toLowerCase();
-        if (FONT_CDN_HOSTS.has(host) || NON_FETCH_HOSTS.has(host) || seenScriptHosts.has(host)) continue;
+      for (const um of text.matchAll(/["'`]((?:https?:)?\/\/([a-z0-9.-]+)[^"'`\s]*)/gi)) {
+        const host = um[2].toLowerCase();
+        if (XML_NAMESPACE_URIS.has(um[1]) || FONT_CDN_HOSTS.has(host) || seenScriptHosts.has(host)) continue;
         seenScriptHosts.add(host);
         findings.push({
           id: `script-url:${host}`,

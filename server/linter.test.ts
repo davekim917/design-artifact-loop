@@ -305,6 +305,20 @@ describe('lintArtifact — supplement checks', () => {
     expect(lintArtifact(page, { adopted: true }).map((x) => x.id).sort()).toEqual(['script-url:cdn.design.test', 'script-url:cdn2.design.test']);
     expect(lintArtifact(page).some((x) => x.id.startsWith('script-url:'))).toBe(false);
   });
+  it('test_adopted_data_script_with_mime_params_scanned_and_undecodable_flagged', () => {
+    const encoded = btoa(`fetch("https://cdn3.design.test/z.jpg")`);
+    const page = `<script src="data:text/javascript;charset=utf-8;base64,${encoded}"></script>`
+      + `<script src='data:application/javascript;base64,%%%'></script>`;
+    expect(lintArtifact(page, { adopted: true }).map((x) => x.id).sort()).toEqual([
+      'script-url:cdn3.design.test', 'script-url:undecodable-data-script',
+    ]);
+  });
+  it('test_adopted_w3_exemption_covers_only_namespace_identifiers', () => {
+    const page = `<script>document.createElementNS('http://www.w3.org/2000/svg', 'svg');`
+      + `el.setAttributeNS("http://www.w3.org/1999/xlink", 'href', '#a'); img.src = 'https://www.w3.org/assets/logo.png';</script>`;
+    expect(lintArtifact(page, { adopted: true }).map((x) => x.id)).toContain('script-url:www.w3.org');
+    expect(lintArtifact(`<script>document.createElementNS('http://www.w3.org/2000/svg', 'svg');</script>`, { adopted: true })).toEqual([]);
+  });
   it('test_srcset_inline_data_uri_not_a_network_host', () => {
     const f = lintArtifact(`<img srcset="data:image/png;base64,iVBORw0KGgo//8AAA 1x, https://cdn.design.test/b.png 2x">`);
     expect(f.filter((x) => x.id.startsWith('network:')).map((x) => x.id)).toEqual(['network:cdn.design.test']);
