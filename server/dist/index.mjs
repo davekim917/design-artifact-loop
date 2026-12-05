@@ -14167,6 +14167,7 @@ var init_stdio2 = __esm(() => {
 // server/linter.ts
 function lintArtifact(html, opts = {}) {
   const findings = [];
+  const conform = opts.conformance !== false;
   const marker = opts.fontJustificationMarker ?? "font-justified";
   if (/<script\b/i.test(html)) {
     findings.push({
@@ -14233,7 +14234,7 @@ function lintArtifact(html, opts = {}) {
       addHost(m[2]);
   const SRCSET_ATTR = /\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
   for (const m of html.matchAll(SRCSET_ATTR)) {
-    const val = m[1] ?? m[2] ?? m[3] ?? "";
+    const val = (m[1] ?? m[2] ?? m[3] ?? "").replace(/\bdata:[^,\s]*,[^\s,]*/gi, "");
     for (const um of val.matchAll(/(?:https?:\/\/|\/\/)([^\s,]+)/gi))
       addHost(um[1]);
   }
@@ -14260,8 +14261,6 @@ function lintArtifact(html, opts = {}) {
     if (hm)
       flagRelative(hm[1] ?? hm[2] ?? hm[3] ?? "");
   }
-  if (opts.conformance === false)
-    return findings;
   const styleBlocks = Array.from(html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi), (m) => m[1]);
   const styleAttrs = Array.from(html.matchAll(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi), (m) => m[1] ?? m[2] ?? m[3] ?? "");
   const usage = [...styleBlocks, ...styleAttrs].map((c) => `;${c};`).join(`
@@ -14280,11 +14279,12 @@ function lintArtifact(html, opts = {}) {
     });
   };
   const COLOR_LITERAL = /#[0-9a-fA-F]{3,8}(?![0-9a-fA-F])|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^)]*\)/gi;
-  for (const m of usage.matchAll(COLOR_LITERAL))
-    flagLiteral(m[0]);
+  if (conform)
+    for (const m of usage.matchAll(COLOR_LITERAL))
+      flagLiteral(m[0]);
   const COLOR_KEYWORDS = new Set(["transparent", "currentcolor", "inherit", "initial", "unset", "revert", "none", "auto", "var"]);
   const COLOR_PROP = /(?:^|[;{]\s*)(?:color|background|background-color|border-color|outline-color|fill|stroke|caret-color|text-decoration-color|column-rule-color|accent-color)\s*:\s*([a-z]+)\b(?![-(\w])/gi;
-  for (const m of usage.matchAll(COLOR_PROP)) {
+  for (const m of conform ? usage.matchAll(COLOR_PROP) : []) {
     const name = m[1].toLowerCase();
     if (!COLOR_KEYWORDS.has(name))
       flagLiteral(name);
@@ -14294,7 +14294,7 @@ function lintArtifact(html, opts = {}) {
   const usesTokens = /var\(\s*--/.test(cssText);
   const declaresInRoot = /:root\b[^{]*\{[^}]*--[\w-]+\s*:/.test(cssText);
   const declared = new Set(Array.from(cssText.matchAll(/(--[\w-]+)\s*:/g), (m) => m[1].toLowerCase()));
-  if (usesTokens && !declaresInRoot) {
+  if (conform && usesTokens && !declaresInRoot) {
     findings.push({
       id: "token-trace:no-root",
       severity: "high",
@@ -14317,7 +14317,7 @@ function lintArtifact(html, opts = {}) {
       });
     }
   }
-  for (const font of FONT_DENYLIST) {
+  for (const font of conform ? FONT_DENYLIST : []) {
     const re = new RegExp(`font-family\\s*:[^;}]*${font.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}`, "i");
     const m = re.exec(html);
     if (m && !html.slice(Math.max(0, m.index - 80), m.index + 80).includes(marker)) {
@@ -14377,7 +14377,7 @@ function measureDom(html, outDir, vpName, width, height) {
   const tmp = path.join(outDir, `.measure-${vpName}-${process.pid}-${++measureSeq}.html`);
   try {
     fs.writeFileSync(tmp, measured);
-    const dom = execFileSync(CHROMIUM, [...CHROMIUM_BASE_ARGS, `--window-size=${width},${height}`, "--dump-dom", `file://${tmp}`], { timeout: 15000, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], env: chromiumEnv(outDir) });
+    const dom = execFileSync(CHROMIUM, [...CHROMIUM_BASE_ARGS, `--window-size=${width},${height}`, "--dump-dom", `file://${tmp}`], { timeout: 15000, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"], env: chromiumEnv(outDir) });
     const m = dom.match(new RegExp(`${MEASURE_SENTINEL}:(\\d+),(\\d+),(\\d+),(\\d+)`));
     if (!m)
       return null;
@@ -14474,7 +14474,7 @@ function atomicWrite(state, baseDir) {
   }
   fs2.renameSync(tmp, target);
 }
-function recordRound(id, roundFindings, baseDir = DEFAULT_BASE_DIR, criticReviewed = false) {
+function recordRound(id, roundFindings, baseDir = DEFAULT_BASE_DIR, criticReviewed = false, adopted = false) {
   const dir = traceDir(id, baseDir);
   fs2.mkdirSync(dir, { recursive: true });
   const lock = path2.join(dir, "trace.lock");
@@ -14490,6 +14490,8 @@ function recordRound(id, roundFindings, baseDir = DEFAULT_BASE_DIR, criticReview
       };
     }
     const next = mergeRound(prior, roundFindings, criticReviewed);
+    if (prior.rounds.length === 0 && adopted)
+      next.adopted = true;
     const status = decideStatus(next);
     next.finalStatus = status === "continue" ? null : status;
     if (next.finalStatus)
@@ -14659,7 +14661,7 @@ var init_design_review = __esm(() => {
           designSystem: { type: "string", description: "Name of the committed design system (for the trace; informational)." },
           adopted: {
             type: "boolean",
-            description: "true when the artifact is a finished page you adopted from a design model (e.g. a Juice generation) instead of authoring it. Skips the design-system conformance checks (token-trace, font-denylist); no-JS, network, self-containment and render checks still run. Pass it on every call for that id."
+            description: "true when the artifact is a finished page you adopted from a design model (e.g. a Juice generation) instead of authoring it. Skips the design-system conformance checks (colour literals, :root block, font-denylist); no-JS, network, self-containment, undeclared-token and render checks still run. Fixed per id by its first call: a different value on a later call is rejected."
           },
           criticFindings: {
             type: "array",
@@ -14738,6 +14740,9 @@ var init_design_review = __esm(() => {
           next: `This design loop (id="${id}") already terminated with status "${prior.finalStatus}". ` + "It will not accept further rounds — start a NEW id for a new design. No screenshots were " + "produced for this call."
         }, null, 2));
       }
+      if (prior.rounds.length > 0 && prior.adopted === true !== adopted) {
+        return err(`This design loop (id="${id}") started with adopted=${prior.adopted === true}; pass the same value on every call, or start a new id.`);
+      }
       const lintFindings = lintArtifact(html, { conformance: !adopted });
       const renderUnsafe = lintFindings.some((f) => f.severity === "high" && (f.id.startsWith("no-js:") || f.id.startsWith("network:")));
       let renderFindings = [];
@@ -14759,7 +14764,7 @@ var init_design_review = __esm(() => {
       const critic = criticStale ? [] : criticRaw;
       const criticReviewed = criticReviewedFor(criticToken, reviewToken, args.criticFindings);
       const roundFindings = [...renderFindings, ...lintFindings, ...critic];
-      const { state, status, mustFixOpen } = recordRound(id, roundFindings, DEFAULT_BASE_DIR, criticReviewed);
+      const { state, status, mustFixOpen } = recordRound(id, roundFindings, DEFAULT_BASE_DIR, criticReviewed, adopted);
       const round = state.rounds[state.rounds.length - 1].round;
       const open = openFindings(state);
       const result = {

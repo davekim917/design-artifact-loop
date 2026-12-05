@@ -26,28 +26,33 @@ deploying a real web app, that is a separate workflow.
 
 For a **new** design, the first step is one Juice generation, and the page it returns
 **is** the design. Skip steps 1–2: you don't author a system or markup, you verify and
-fix. A revision of a page you already delivered does not call Juice again.
+fix. To revise a Juice page you already delivered, copy it into a new `<id>` and review
+it the same way; don't call Juice again.
 
 1. **Brief.** One `create_generation`, no `count`. The prompt is the person's request in
    their own words plus only the facts they gave (names, prices, dates, any look they
    asked for). Add no style, palette, sections or imagery of your own.
 2. **Fetch.** `wait_for_generation` until `status` is `completed` (call again while it
-   is pending), then `get_generation_download_url` and `curl` the HTML to
-   `<loop-root>/<id>/artifact.html`. Never retype it.
+   is pending), then `get_generation_download_url` and `curl -fsSL` the HTML to
+   `<loop-root>/<id>/artifact.html`. Never retype it. A failed download is a Juice
+   failure (below), never an artifact.
 3. **Make it reviewable without changing how it looks.** By script, inline every
    external image and font (Google Fonts excepted) as a `data:` URI: the render can't
    reach other hosts, and delivery is one file. Remove any `<script>`; if content was
-   hidden until a script revealed it, make it visible in CSS.
+   hidden until a script revealed it, make it visible in CSS. Fetch only `https` URLs;
+   if an asset won't download, say so rather than ship a broken image.
 4. **Review** with steps 3–6, passing `adopted: true` and `designSystem: "juice"` on
    every `design_review` call. That skips token-trace and font-denylist (the palette and
    type are Juice's); no-JS, network, self-containment, blank and overflow still run.
-   Give the critic the screenshot, the person's request and facts, and this rubric
-   instead of the one in step 4: broken or overlapping layout, overflow, unreadable
-   contrast, missing alt text or labels, broken images, and any price, name, date or
-   claim the person did not give or that contradicts them. Not taste.
+   Give the critic both screenshots, the artifact HTML (for alt text, labels and copy
+   below the fold), the person's request and facts, and this rubric instead of the one
+   in step 4: broken or overlapping layout, overflow, unreadable contrast, missing alt
+   text or labels, broken images, and any price, name, date or claim the person did not
+   give or that contradicts them. Accessibility and fact defects are `high`. Not taste.
 5. **Fix only those defects.** Put the person's fact in place of a wrong one and change
    nothing around it; an invented fact they never gave comes out, and you say so. Never
-   restyle: no new fonts, colours, spacing, copy, sections or layout.
+   restyle: no new fonts, colours, spacing, copy, sections or layout. A contrast or
+   overflow fix is the smallest change that clears it.
 
 **If Juice fails** with 401, 402 or 429, or the generation errors, tell the person in one
 line (e.g. "Juice is out of credits (402), so I'm designing this one by hand") and run the
@@ -142,10 +147,10 @@ critic findings in step 5 so they aren't mistaken for a stale review.
   is an already-committed system: adopt it, never restyle it.
 - Critic on the FIRST render, and again on any version you intend to ship.
 - The critic must be independent and **see the render via `Read`**, not self-review.
-- No JS; everything self-contained; colours via `:root` tokens.
+- No JS; everything self-contained; colours via `:root` tokens (hand-authored designs).
 - The loop is bounded; never silently ship unresolved HIGH findings.
 
-> If a taste linter is available in your environment (e.g. the `impeccable` plugin,
+> For hand-authored designs: if a taste linter is available in your environment (e.g. the `impeccable` plugin,
 > which flags overused fonts, AI editorial markers, em-dash overuse), treat its
 > findings on the artifact as part of the critic layer — fold them into
 > `criticFindings` rather than ignoring them.

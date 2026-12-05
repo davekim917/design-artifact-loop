@@ -39,9 +39,9 @@ export interface LintOpts {
    */
   fontJustificationMarker?: string;
   /**
-   * `false` skips the design-system conformance checks (token-trace, font-denylist) for a page
+   * `false` skips the design-system conformance checks (colour literals, :root block, font-denylist) for a page
    * the loop adopted rather than authored, whose palette and type are not the agent's to change.
-   * Safety (no-JS, network) and self-containment checks always run.
+   * Safety (no-JS, network), self-containment and undeclared-token checks always run.
    */
   conformance?: boolean;
 }
@@ -51,6 +51,7 @@ const FONT_DENYLIST = ['Inter', 'Roboto', 'Space Grotesk', 'Geist', 'Plus Jakart
 
 export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   const findings: Finding[] = [];
+  const conform = opts.conformance !== false;
   const marker = opts.fontJustificationMarker ?? 'font-justified';
 
   // ── 1. No-JS policy (C8): no <script> AND no inline event handlers (also JS). ──
@@ -156,7 +157,7 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   // whole attribute value (quoted or bare), then pull each absolute/protocol-relative URL.
   const SRCSET_ATTR = /\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
   for (const m of html.matchAll(SRCSET_ATTR)) {
-    const val = m[1] ?? m[2] ?? m[3] ?? '';
+    const val = (m[1] ?? m[2] ?? m[3] ?? '').replace(/\bdata:[^,\s]*,[^\s,]*/gi, '');
     for (const um of val.matchAll(/(?:https?:\/\/|\/\/)([^\s,]+)/gi)) addHost(um[1]);
   }
   // Relative fetch-bearing subresources break self-containment (Codex P2): delivery sends only
@@ -188,8 +189,6 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   // The render's --host-resolver-rules allowlist blocks the actual egress regardless of construct
   // (render.ts), and the container sandbox bounds an adversarial agent — so these checks would be
   // advisory-only, and decoding entities document-wide reintroduces displayed-code false-positives.
-
-  if (opts.conformance === false) return findings;
 
   // ── 3. :root token-trace (A8): EVERY colour literal outside :root must come from a
   // token via var(--…). Scan only CSS CONTEXTS — `<style>` block bodies + `style="…"`
@@ -232,12 +231,12 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   };
   // (a) hex + colour functions (rgb/rgba/hsl/hsla/hwb/lab/lch/oklab/oklch/color())
   const COLOR_LITERAL = /#[0-9a-fA-F]{3,8}(?![0-9a-fA-F])|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^)]*\)/gi;
-  for (const m of usage.matchAll(COLOR_LITERAL)) flagLiteral(m[0]);
+  if (conform) for (const m of usage.matchAll(COLOR_LITERAL)) flagLiteral(m[0]);
   // (b) bare named colours as a colour-property value (e.g. `color:rebeccapurple`).
   // Excludes CSS-wide keywords and function/var values (token-trace already covers var()).
   const COLOR_KEYWORDS = new Set(['transparent', 'currentcolor', 'inherit', 'initial', 'unset', 'revert', 'none', 'auto', 'var']);
   const COLOR_PROP = /(?:^|[;{]\s*)(?:color|background|background-color|border-color|outline-color|fill|stroke|caret-color|text-decoration-color|column-rule-color|accent-color)\s*:\s*([a-z]+)\b(?![-(\w])/gi;
-  for (const m of usage.matchAll(COLOR_PROP)) {
+  for (const m of conform ? usage.matchAll(COLOR_PROP) : []) {
     const name = m[1].toLowerCase();
     if (!COLOR_KEYWORDS.has(name)) flagLiteral(name);
   }
@@ -250,7 +249,7 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   const declaresInRoot = /:root\b[^{]*\{[^}]*--[\w-]+\s*:/.test(cssText);
   // every declared custom property, in ANY rule (tokens may be theme-scoped, not only :root)
   const declared = new Set(Array.from(cssText.matchAll(/(--[\w-]+)\s*:/g), (m) => m[1].toLowerCase()));
-  if (usesTokens && !declaresInRoot) {
+  if (conform && usesTokens && !declaresInRoot) {
     findings.push({
       id: 'token-trace:no-root',
       severity: 'high',
@@ -277,7 +276,7 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   }
 
   // ── 4. Font denylist (medium) — impeccable also covers this; kept as a structured finding. ──
-  for (const font of FONT_DENYLIST) {
+  for (const font of conform ? FONT_DENYLIST : []) {
     const re = new RegExp(`font-family\\s*:[^;}]*${font.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&')}`, 'i');
     const m = re.exec(html);
     if (m && !html.slice(Math.max(0, m.index - 80), m.index + 80).includes(marker)) {

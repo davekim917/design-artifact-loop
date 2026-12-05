@@ -157,7 +157,7 @@ const designReviewTool: McpToolDefinition = {
         designSystem: { type: 'string', description: 'Name of the committed design system (for the trace; informational).' },
         adopted: {
           type: 'boolean',
-          description: 'true when the artifact is a finished page you adopted from a design model (e.g. a Juice generation) instead of authoring it. Skips the design-system conformance checks (token-trace, font-denylist); no-JS, network, self-containment and render checks still run. Pass it on every call for that id.',
+          description: 'true when the artifact is a finished page you adopted from a design model (e.g. a Juice generation) instead of authoring it. Skips the design-system conformance checks (colour literals, :root block, font-denylist); no-JS, network, self-containment, undeclared-token and render checks still run. Fixed per id by its first call: a different value on a later call is rejected.',
         },
         criticFindings: {
           type: 'array',
@@ -265,6 +265,9 @@ const designReviewTool: McpToolDefinition = {
     // network construct, do NOT feed it to chromium — rendering it would execute the script
     // / issue the fetch (violating the no-JS/no-egress guarantee) precisely for the artifacts
     // the lockdown exists to catch. Render only once the artifact is script/egress-clean.
+    if (prior.rounds.length > 0 && (prior.adopted === true) !== adopted) {
+      return err(`This design loop (id="${id}") started with adopted=${prior.adopted === true}; pass the same value on every call, or start a new id.`);
+    }
     const lintFindings = lintArtifact(html, { conformance: !adopted });
     const renderUnsafe = lintFindings.some(
       (f) => f.severity === 'high' && (f.id.startsWith('no-js:') || f.id.startsWith('network:')),
@@ -303,7 +306,7 @@ const designReviewTool: McpToolDefinition = {
     const roundFindings: Finding[] = [...renderFindings, ...lintFindings, ...critic];
 
     // E#7: the whole read → merge → decide → write is one locked transaction.
-    const { state, status, mustFixOpen } = recordRound(id, roundFindings, DEFAULT_BASE_DIR, criticReviewed);
+    const { state, status, mustFixOpen } = recordRound(id, roundFindings, DEFAULT_BASE_DIR, criticReviewed, adopted);
     const round = state.rounds[state.rounds.length - 1].round;
     const open = openFindings(state);
 

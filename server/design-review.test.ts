@@ -58,6 +58,22 @@ describe('design_review — adopted pages', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('test_adopted_mode_is_fixed_by_the_first_round', async () => {
+    const id = `mode-${process.pid}`;
+    const dir = path.join(ROOT, id);
+    fs.mkdirSync(dir, { recursive: true });
+    const artifactPath = path.join(dir, 'artifact.html');
+    fs.writeFileSync(artifactPath, '<style>body{color:#1d1a16}</style><img src="https://cdn.design.test/a.jpg">');
+    try {
+      expect((await call({ id, artifactPath })).isError).toBeFalsy();
+      const switched = await call({ id, artifactPath, adopted: true });
+      expect(switched.isError).toBe(true);
+      expect(textOf(switched)).toContain('adopted=false');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('normalizeSeverity — case-insensitive, never demotes (Codex P2)', () => {
