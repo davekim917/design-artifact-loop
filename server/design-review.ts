@@ -19,7 +19,7 @@ import fs from 'fs';
 import path from 'path';
 import type { Tool, CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { lintArtifact, type Finding, type Severity } from './linter.js';
-import { renderViewports } from './render.js';
+import { renderDocumentViewports, renderViewports } from './render.js';
 import { recordRound, openFindings, readState, DEFAULT_BASE_DIR, type DocumentReceipt, type RunStatus } from './state.js';
 
 export interface McpToolDefinition {
@@ -316,15 +316,15 @@ const designReviewTool: McpToolDefinition = {
       } catch { /* not created yet — renderViewports will mkdir it as a real dir */ }
       const snapshotDir = document ? fs.mkdtempSync(path.join(realRun, '.review-')) : null;
       const renderPath = snapshotDir ? path.join(snapshotDir, 'document.html') : realArtifact;
-      const renders = (() => {
-        try {
-          if (snapshotDir) fs.writeFileSync(renderPath, bytes, { flag: 'wx' });
-          const prefix = document ? `${reviewToken}-${crypto.randomUUID()}` : reviewToken;
-          return renderViewports(renderPath, shotsDir, prefix, { adopted, document });
-        } finally {
-          if (snapshotDir) fs.rmSync(snapshotDir, { recursive: true, force: true });
-        }
-      })();
+      let renders;
+      try {
+        if (snapshotDir) fs.writeFileSync(renderPath, bytes, { flag: 'wx' });
+        renders = document
+          ? await renderDocumentViewports(renderPath, shotsDir, `${reviewToken}-${crypto.randomUUID()}`)
+          : renderViewports(renderPath, shotsDir, reviewToken, { adopted });
+      } finally {
+        if (snapshotDir) fs.rmSync(snapshotDir, { recursive: true, force: true });
+      }
       renderFindings = renders.flatMap((r) => r.findings);
       // Only expose screenshots that actually exist — a failed/timed-out viewport leaves
       // no PNG (it was unlinked pre-render), so it must not appear as a dangling path the

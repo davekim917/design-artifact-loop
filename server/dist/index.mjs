@@ -14386,10 +14386,11 @@ var init_linter = __esm(() => {
 });
 
 // server/render.ts
-import { execFileSync } from "child_process";
+import { execFileSync, spawn } from "child_process";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import { pathToFileURL } from "url";
 function classifyRender(s) {
   const out = [];
   const domBlank = s.dom !== undefined && s.dom.textLen === 0 && s.dom.scrollHeight <= s.viewportHeight + OVERFLOW_SLACK_PX;
@@ -14431,8 +14432,8 @@ function chromiumEnv(outDir) {
 function chromiumArgs(o) {
   return [
     ...CHROMIUM_BASE_ARGS,
-    `--host-resolver-rules=${o.document ? "MAP * ~NOTFOUND" : FONT_CDN_RESOLVER_RULE}`,
-    ...o.adopted || o.document ? ["--force-prefers-reduced-motion"] : [],
+    `--host-resolver-rules=${FONT_CDN_RESOLVER_RULE}`,
+    ...o.adopted ? ["--force-prefers-reduced-motion"] : [],
     `--window-size=${o.width},${o.height}`,
     o.screenshot ? `--screenshot=${o.screenshot}` : "--dump-dom",
     o.url
@@ -14450,12 +14451,12 @@ function parseMeasurement(dom, nonce) {
   const [scrollWidth, scrollHeight, textLen, clientWidth] = [m[1], m[2], m[3], m[4]].map((n) => parseInt(n, 10));
   return { scrollWidth, scrollHeight, textLen, clientWidth };
 }
-function measureDom(html, outDir, vpName, width, height, adopted, document) {
+function measureDom(html, outDir, vpName, width, height, adopted) {
   const nonce = crypto.randomBytes(8).toString("hex");
   const tmp = path.join(outDir, `.measure-${vpName}-${process.pid}-${++measureSeq}.html`);
   try {
     fs.writeFileSync(tmp, measureCopy(html, nonce, adopted));
-    const dom = execFileSync(CHROMIUM, chromiumArgs({ width, height, adopted, document, url: `file://${tmp}` }), { timeout: 15000, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"], env: chromiumEnv(outDir) });
+    const dom = execFileSync(CHROMIUM, chromiumArgs({ width, height, adopted, url: `file://${tmp}` }), { timeout: 15000, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"], env: chromiumEnv(outDir) });
     return parseMeasurement(dom, nonce);
   } catch (e) {
     return `measure pass failed: ${e.code ?? (e instanceof Error ? e.message : String(e))}`;
@@ -14467,47 +14468,207 @@ function measureDom(html, outDir, vpName, width, height, adopted, document) {
 }
 function renderViewports(htmlPath, outDir, token = "", opts = {}) {
   const adopted = opts.adopted === true;
-  const document = opts.document === true;
   fs.mkdirSync(outDir, { recursive: true });
   const html = fs.readFileSync(htmlPath, "utf-8");
   const results = [];
   const prefix = token ? `${token}-` : "";
-  function capture(vp, measured) {
+  for (const vp of VIEWPORTS) {
     const pngPath = path.join(outDir, `${prefix}${vp.name}.png`);
     fs.rmSync(pngPath, { force: true });
     let exitOk = true;
     try {
-      execFileSync(CHROMIUM, chromiumArgs({ width: vp.width, height: vp.height, adopted, document, screenshot: pngPath, url: `file://${htmlPath}` }), { stdio: "ignore", timeout: 30000, env: chromiumEnv(outDir) });
+      execFileSync(CHROMIUM, chromiumArgs({ width: vp.width, height: vp.height, adopted, screenshot: pngPath, url: `file://${htmlPath}` }), { stdio: "ignore", timeout: 30000, env: chromiumEnv(outDir) });
     } catch {
       exitOk = false;
     }
     const pngBytes = fs.existsSync(pngPath) ? fs.statSync(pngPath).size : 0;
+    const measured = measureDom(html, outDir, vp.name, vp.width, vp.height, adopted);
     const findings = classifyRender({
       viewport: vp.name,
       viewportWidth: vp.width,
       viewportHeight: vp.height,
       exitOk,
       pngBytes,
-      ...typeof measured === "string" ? { measureError: measured } : measured ? { dom: measured } : {}
+      ...typeof measured === "string" ? { measureError: measured } : { dom: measured }
     });
-    return { viewport: vp.name, pngPath, findings };
+    results.push({ viewport: vp.name, pngPath, findings });
   }
-  for (const vp of VIEWPORTS) {
-    const measured = measureDom(html, outDir, vp.name, vp.width, vp.height, adopted, document);
-    const viewport = capture(vp, measured);
-    results.push(viewport);
-    if (!document || typeof measured === "string" || measured.scrollHeight <= vp.height + OVERFLOW_SLACK_PX)
-      continue;
-    if (measured.scrollHeight > MAX_DOCUMENT_HEIGHT) {
-      viewport.findings.push({
-        id: `document-height:${vp.name}`,
-        severity: "high",
-        locus: vp.name,
-        message: `The document exceeds the visual review limit of ${MAX_DOCUMENT_HEIGHT}px. Split it into shorter artifacts.`
-      });
-      continue;
+  return results;
+}
+async function withDocumentBrowser(outDir, use) {
+  const profile = fs.mkdtempSync(path.join(outDir, ".document-chromium-"));
+  const browser = spawn(CHROMIUM, [
+    ...CHROMIUM_BASE_ARGS,
+    "--host-resolver-rules=MAP * ~NOTFOUND",
+    "--force-prefers-reduced-motion",
+    "--remote-debugging-pipe",
+    "--disable-background-networking",
+    `--user-data-dir=${profile}`,
+    "about:blank"
+  ], {
+    stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
+    env: chromiumEnv(profile)
+  });
+  const input = browser.stdio[3];
+  const output = browser.stdio[4];
+  let sequence = 0;
+  let data = "";
+  let failure;
+  const pending = new Map;
+  const exit = new Promise((resolve) => browser.once("close", () => resolve()));
+  const fail = (error) => {
+    failure = error;
+    for (const { reject } of pending.values())
+      reject(error);
+    pending.clear();
+  };
+  browser.on("error", fail);
+  input.on("error", fail);
+  output.on("error", fail);
+  browser.once("close", () => fail(new Error("Chromium closed its review pipe.")));
+  output.setEncoding("utf8").on("data", (chunk) => {
+    data += chunk;
+    if (data.length > 64 * 1024 * 1024) {
+      fail(new Error("Chromium exceeded the document screenshot size limit."));
+      browser.kill();
+      return;
     }
-    results.push(capture({ ...vp, name: `${vp.name}-full`, height: measured.scrollHeight }));
+    const frames = data.split("\x00");
+    data = frames.pop() ?? "";
+    for (const frame of frames) {
+      let reply;
+      try {
+        reply = JSON.parse(frame);
+      } catch {
+        fail(new Error("Chromium returned a malformed review response."));
+        return;
+      }
+      if (reply.id === undefined)
+        continue;
+      const waiter = pending.get(reply.id);
+      pending.delete(reply.id);
+      if (reply.error)
+        waiter?.reject(new Error(reply.error.message ?? "Chromium review command failed."));
+      else
+        waiter?.resolve(reply.result);
+    }
+  });
+  function request(method, params = {}, sessionId) {
+    if (failure)
+      return Promise.reject(failure);
+    const id = ++sequence;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve: (result) => resolve(result), reject });
+      input.write(`${JSON.stringify({ id, method, params, sessionId })}\x00`);
+    });
+  }
+  const timeout = setTimeout(() => {
+    fail(new Error("Chromium did not finish the document review in time."));
+    browser.kill();
+  }, 45000);
+  try {
+    return await use(request);
+  } finally {
+    clearTimeout(timeout);
+    input.destroy();
+    output.destroy();
+    browser.kill("SIGKILL");
+    await exit;
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+async function renderDocumentViewports(htmlPath, outDir, token) {
+  fs.mkdirSync(outDir, { recursive: true });
+  const results = [];
+  const url = pathToFileURL(htmlPath).href;
+  try {
+    await withDocumentBrowser(outDir, async (request) => {
+      const { targetId } = await request("Target.createTarget", { url: "about:blank" });
+      const { sessionId } = await request("Target.attachToTarget", { targetId, flatten: true });
+      for (const vp of VIEWPORTS) {
+        await request("Emulation.setDeviceMetricsOverride", {
+          width: vp.width,
+          height: vp.height,
+          deviceScaleFactor: 1,
+          mobile: false
+        }, sessionId);
+        const navigation = await request("Page.navigate", { url }, sessionId);
+        if (navigation.errorText)
+          throw new Error(navigation.errorText);
+        let dom;
+        for (let attempt = 0;attempt < 40 && !dom; attempt++) {
+          const measurement = await request("Runtime.evaluate", {
+            expression: `(async()=>{if(location.href!==${JSON.stringify(url)})return null;
+              if(document.readyState!=='complete')await new Promise(r=>addEventListener('load',r,{once:true}));
+              await document.fonts.ready;
+              const d=document.documentElement;return {scrollWidth:d.scrollWidth,scrollHeight:d.scrollHeight,
+              clientWidth:d.clientWidth,textLen:(document.body?.innerText??'').trim().length}})()`,
+            awaitPromise: true,
+            returnByValue: true
+          }, sessionId);
+          dom = measurement.result.value ?? undefined;
+          if (!dom)
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        if (!dom)
+          throw new Error("Chromium did not load the document snapshot.");
+        const documentMetrics = await request("Page.getLayoutMetrics", {}, sessionId);
+        const height = Math.max(vp.height, Math.ceil(documentMetrics.cssContentSize.height));
+        const pngPath = path.join(outDir, `${token}-${vp.name}.png`);
+        const { data: image } = await request("Page.captureScreenshot", { format: "png" }, sessionId);
+        const png = Buffer.from(image, "base64");
+        fs.writeFileSync(pngPath, png);
+        const findings = classifyRender({
+          viewport: vp.name,
+          viewportWidth: vp.width,
+          viewportHeight: vp.height,
+          exitOk: true,
+          pngBytes: png.length,
+          dom
+        });
+        results.push({ viewport: vp.name, pngPath, findings });
+        if (height > MAX_DOCUMENT_HEIGHT) {
+          findings.push({
+            id: `document-height:${vp.name}`,
+            severity: "high",
+            locus: vp.name,
+            message: `The document exceeds the visual review limit of ${MAX_DOCUMENT_HEIGHT}px. Split it into shorter artifacts.`
+          });
+        } else if (height > vp.height + OVERFLOW_SLACK_PX) {
+          const name = `${vp.name}-full`;
+          const fullPath = path.join(outDir, `${token}-${name}.png`);
+          const { data: full } = await request("Page.captureScreenshot", {
+            format: "png",
+            captureBeyondViewport: true,
+            clip: { x: 0, y: 0, width: vp.width, height, scale: 1 }
+          }, sessionId);
+          const fullPng = Buffer.from(full, "base64");
+          fs.writeFileSync(fullPath, fullPng);
+          results.push({
+            viewport: name,
+            pngPath: fullPath,
+            findings: classifyRender({
+              viewport: name,
+              viewportWidth: vp.width,
+              viewportHeight: height,
+              exitOk: true,
+              pngBytes: fullPng.length
+            })
+          });
+        }
+      }
+    });
+  } catch (error) {
+    results.push({
+      viewport: "document",
+      pngPath: "",
+      findings: [{
+        id: "render-failed:document",
+        severity: "high",
+        locus: "document",
+        message: `Chromium could not render the document: ${error instanceof Error ? error.message : String(error)}`
+      }]
+    });
   }
   return results;
 }
@@ -14879,17 +15040,15 @@ var init_design_review = __esm(() => {
         } catch {}
         const snapshotDir = document ? fs3.mkdtempSync(path3.join(realRun, ".review-")) : null;
         const renderPath = snapshotDir ? path3.join(snapshotDir, "document.html") : realArtifact;
-        const renders = (() => {
-          try {
-            if (snapshotDir)
-              fs3.writeFileSync(renderPath, bytes, { flag: "wx" });
-            const prefix = document ? `${reviewToken}-${crypto2.randomUUID()}` : reviewToken;
-            return renderViewports(renderPath, shotsDir, prefix, { adopted, document });
-          } finally {
-            if (snapshotDir)
-              fs3.rmSync(snapshotDir, { recursive: true, force: true });
-          }
-        })();
+        let renders;
+        try {
+          if (snapshotDir)
+            fs3.writeFileSync(renderPath, bytes, { flag: "wx" });
+          renders = document ? await renderDocumentViewports(renderPath, shotsDir, `${reviewToken}-${crypto2.randomUUID()}`) : renderViewports(renderPath, shotsDir, reviewToken, { adopted });
+        } finally {
+          if (snapshotDir)
+            fs3.rmSync(snapshotDir, { recursive: true, force: true });
+        }
         renderFindings = renders.flatMap((r) => r.findings);
         screenshotPaths = renders.map((r) => r.pngPath).filter((p) => fs3.existsSync(p));
       }
