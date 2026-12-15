@@ -191,4 +191,19 @@ describe('adopted mode is fixed inside the locked write', () => {
     expect(r.modeConflict).toBe(true);
     expect(readState('mode', base).rounds).toHaveLength(1);
   });
+
+  it('binds a passing document receipt to the rendered and critiqued bytes', () => {
+    const first = { sha256: 'a'.repeat(64), rendered: true };
+    const revised = { sha256: 'b'.repeat(64), rendered: true };
+    const r1 = recordRound('document', [], base, true, false, first);
+    const r2 = recordRound('document', [], base, true, false, revised);
+    expect(r1.state.receipt).toBeUndefined();
+    expect(r2.state.receipt).toBeUndefined();
+    const r3 = recordRound('document', [], base, true, false, revised);
+    expect(r3.state.receipt).toEqual({
+      schema: 'design-review/document/v1', sha256: revised.sha256, verdict: 'pass',
+    });
+    const terminal = recordRound('document', [], base, true, false, first);
+    expect(terminal.state.receipt?.sha256).toBe(revised.sha256);
+  });
 });

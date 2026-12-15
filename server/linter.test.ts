@@ -288,6 +288,20 @@ describe('lintArtifact — supplement checks', () => {
       expect.arrayContaining(['no-js:script', 'no-js:inline-handler', 'token-trace:#f4efe6', 'font-denylist:Inter', 'network:cdn.design.test']),
     );
   });
+
+  it('allows a document palette and typography while requiring static inline assets', () => {
+    const page = '<style>main{background:#2f5260;color:white;font-family:Geist}</style><main>Report</main>';
+    expect(lintArtifact(page, { document: true })).toEqual([]);
+    const findings = lintArtifact(
+      page + '<script>console.log("draft")</script><img src="./cover.png"><link href="https://fonts.googleapis.com/css2">',
+      { document: true },
+    );
+    expect(findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'no-js:script', severity: 'high' }),
+      expect.objectContaining({ id: 'self-contained:./cover.png', severity: 'high' }),
+      expect.objectContaining({ id: 'network:fonts.googleapis.com', severity: 'high' }),
+    ]));
+  });
   it('test_srcset_https_url_with_data_host_still_flagged', () => {
     const f = lintArtifact(`<img srcset="https://data:443/images/hero,wide.png 1x">`);
     expect(f.map((x) => x.id)).toContain('network:data:443');

@@ -23,6 +23,31 @@ pixels* with an independent critic — not your own self-assessment.
 This skill is for **single-file, chat-delivered design artifacts**. For building and
 deploying a real web app, that is a separate workflow.
 
+## Documents and HTML deliverables
+
+For reports, briefings, explainer pages and other HTML deliverables, start from the registered
+workgroup foundation or the html-artifact `system.css` foundation. Keep its initial stylesheet,
+fonts and document wrapper. Design the palette, layout and hierarchy around the reader's needs.
+Append custom CSS after the foundation. For the fleet foundation, inline the font faces from
+`assets/document-fonts.css`; a workgroup template may already embed its own fonts.
+
+Save the final self-contained, script-free HTML under `<loop-root>/<id>/`. Call
+`design_review({id, artifactPath, document: true})` and follow steps 4–6 using the document
+rubric below. Document mode includes full-height screenshots for pages that extend below the
+desktop or mobile viewport. The separate critic must read the desktop and mobile screenshots,
+including each full-height capture.
+
+Give the critic the intended audience, purpose, and source facts. Ask it to find problems
+with scan order, grouping, hierarchy, readability, contrast, legibility of charts and tables,
+navigation or actions, and mobile usability. Ask whether the structure feels generic for the
+content. Judge how design choices serve the document's purpose. A serious usability or access
+problem is high severity. Report actionable findings using the same structured format as step 4.
+
+Return the findings with the same `reviewToken` and `document: true`. The engine writes
+a passing receipt to `<loop-root>/.receipts/<sha256>.json` after the static checks and critic
+pass for those bytes. Attach the reviewed file as-is. If it changes, run a new review. Give each
+HTML file in a ZIP its own review.
+
 ## Juice, only on request (when the `juice` MCP tools are available)
 
 Use Juice only when the person asks for it by name ("use Juice", "a Juice design").

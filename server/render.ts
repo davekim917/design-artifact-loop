@@ -22,6 +22,7 @@ export const VIEWPORTS: Viewport[] = [
 
 export const BLANK_MIN_BYTES = 2048;       // PNG < 2KB ⇒ effectively blank
 export const OVERFLOW_SLACK_PX = 2;        // scrollWidth > viewport + 2 ⇒ overflow
+export const MAX_DOCUMENT_HEIGHT = 12000;
 
 /** Layout metrics measured from the rendered page (all-or-nothing — present iff the measure pass succeeded). */
 export interface DomMetrics {
@@ -125,7 +126,6 @@ const CHROMIUM_BASE_ARGS = [
   '--disable-dev-shm-usage',
   '--disable-file-access-from-files',
   '--hide-scrollbars',
-  `--host-resolver-rules=${FONT_CDN_RESOLVER_RULE}`,
 ];
 
 const CHROMIUM = process.env.CHROMIUM_BIN || 'chromium';
@@ -148,10 +148,11 @@ function chromiumEnv(outDir: string): NodeJS.ProcessEnv {
 const MEASURE_SENTINEL = '__NC_DR__';
 
 /** argv for one chromium pass; adopted pages render with reduced motion so scripted reveals show their settled state. */
-export function chromiumArgs(o: { width: number; height: number; adopted: boolean; screenshot?: string; url: string }): string[] {
+export function chromiumArgs(o: { width: number; height: number; adopted: boolean; document?: boolean; screenshot?: string; url: string }): string[] {
   return [
     ...CHROMIUM_BASE_ARGS,
-    ...(o.adopted ? ['--force-prefers-reduced-motion'] : []),
+    `--host-resolver-rules=${o.document ? 'MAP * ~NOTFOUND' : FONT_CDN_RESOLVER_RULE}`,
+    ...(o.adopted || o.document ? ['--force-prefers-reduced-motion'] : []),
     `--window-size=${o.width},${o.height}`,
     o.screenshot ? `--screenshot=${o.screenshot}` : '--dump-dom',
     o.url,
@@ -196,7 +197,7 @@ let measureSeq = 0;
  * load). Returns the failure reason as a string if anything fails, which classifyRender turns
  * into a `measure-failed:` finding.
  */
-function measureDom(html: string, outDir: string, vpName: string, width: number, height: number, adopted: boolean): DomMetrics | string {
+function measureDom(html: string, outDir: string, vpName: string, width: number, height: number, adopted: boolean, document: boolean): DomMetrics | string {
   const nonce = crypto.randomBytes(8).toString('hex');
   const tmp = path.join(outDir, `.measure-${vpName}-${process.pid}-${++measureSeq}.html`);
   try {
@@ -205,7 +206,7 @@ function measureDom(html: string, outDir: string, vpName: string, width: number,
       CHROMIUM,
       // probe at the SAME height as the screenshot viewport so scrollHeight is comparable
       // to viewportHeight (Codex P2: 900 ≠ the 844 mobile height ⇒ missed render-blank:mobile)
-      chromiumArgs({ width, height, adopted, url: `file://${tmp}` }),
+      chromiumArgs({ width, height, adopted, document, url: `file://${tmp}` }),
       { timeout: 15_000, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'], env: chromiumEnv(outDir) },
     );
     return parseMeasurement(dom, nonce);
@@ -223,8 +224,9 @@ function measureDom(html: string, outDir: string, vpName: string, width: number,
  * measured via an injected-script + --dump-dom pass so the overflow/empty-DOM checks
  * actually fire in production; when the measure pass fails the round gets a `measure-failed:` finding.
  */
-export function renderViewports(htmlPath: string, outDir: string, token = '', opts: { adopted?: boolean } = {}): ViewportRender[] {
+export function renderViewports(htmlPath: string, outDir: string, token = '', opts: { adopted?: boolean; document?: boolean } = {}): ViewportRender[] {
   const adopted = opts.adopted === true;
+  const document = opts.document === true;
   fs.mkdirSync(outDir, { recursive: true });
   const html = fs.readFileSync(htmlPath, 'utf-8');
   const results: ViewportRender[] = [];
@@ -232,7 +234,7 @@ export function renderViewports(htmlPath: string, outDir: string, token = '', op
   // design_review calls for the same id write DISTINCT PNGs — an earlier response's
   // screenshotPaths can never point at a later artifact's pixels.
   const prefix = token ? `${token}-` : '';
-  for (const vp of VIEWPORTS) {
+  function capture(vp: Viewport, measured?: DomMetrics | string): ViewportRender {
     const pngPath = path.join(outDir, `${prefix}${vp.name}.png`);
     // Unlink any PNG from a PRIOR round first (Codex P2): if this chromium run times out
     // or crashes before writing, the existence check below must not pick up a stale
@@ -243,19 +245,34 @@ export function renderViewports(htmlPath: string, outDir: string, token = '', op
     try {
       execFileSync(
         CHROMIUM,
-        chromiumArgs({ width: vp.width, height: vp.height, adopted, screenshot: pngPath, url: `file://${htmlPath}` }),
+        chromiumArgs({ width: vp.width, height: vp.height, adopted, document, screenshot: pngPath, url: `file://${htmlPath}` }),
         { stdio: 'ignore', timeout: 30_000, env: chromiumEnv(outDir) },
       );
     } catch {
       exitOk = false;
     }
     const pngBytes = fs.existsSync(pngPath) ? fs.statSync(pngPath).size : 0;
-    const measured = measureDom(html, outDir, vp.name, vp.width, vp.height, adopted);
     const findings = classifyRender({
       viewport: vp.name, viewportWidth: vp.width, viewportHeight: vp.height, exitOk, pngBytes,
-      ...(typeof measured === 'string' ? { measureError: measured } : { dom: measured }),
+      ...(typeof measured === 'string' ? { measureError: measured } : measured ? { dom: measured } : {}),
     });
-    results.push({ viewport: vp.name, pngPath, findings });
+    return { viewport: vp.name, pngPath, findings };
+  }
+  for (const vp of VIEWPORTS) {
+    const measured = measureDom(html, outDir, vp.name, vp.width, vp.height, adopted, document);
+    const viewport = capture(vp, measured);
+    results.push(viewport);
+    if (!document || typeof measured === 'string' || measured.scrollHeight <= vp.height + OVERFLOW_SLACK_PX) continue;
+    if (measured.scrollHeight > MAX_DOCUMENT_HEIGHT) {
+      viewport.findings.push({
+        id: `document-height:${vp.name}`,
+        severity: 'high',
+        locus: vp.name,
+        message: `The document exceeds the visual review limit of ${MAX_DOCUMENT_HEIGHT}px. Split it into shorter artifacts.`,
+      });
+      continue;
+    }
+    results.push(capture({ ...vp, name: `${vp.name}-full`, height: measured.scrollHeight }));
   }
   return results;
 }

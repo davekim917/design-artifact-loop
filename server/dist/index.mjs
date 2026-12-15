@@ -14167,9 +14167,10 @@ var init_stdio2 = __esm(() => {
 // server/linter.ts
 function lintArtifact(html, opts = {}) {
   const findings = [];
-  const conform = opts.adopted !== true;
+  const staticPage = opts.adopted !== true;
+  const conform = staticPage && opts.document !== true;
   const marker = opts.fontJustificationMarker ?? "font-justified";
-  if (conform && /<script\b/i.test(html)) {
+  if (staticPage && /<script\b/i.test(html)) {
     findings.push({
       id: "no-js:script",
       severity: "high",
@@ -14178,7 +14179,7 @@ function lintArtifact(html, opts = {}) {
     });
   }
   const handlers = [...new Set(Array.from(html.matchAll(/\son([a-z]+)\s*=/gi), (m) => m[1].toLowerCase()))];
-  if (conform && handlers.length) {
+  if (staticPage && handlers.length) {
     findings.push({
       id: "no-js:inline-handler",
       severity: "high",
@@ -14186,7 +14187,7 @@ function lintArtifact(html, opts = {}) {
       message: `Inline event handler(s) (${handlers.map((h) => `on${h}`).join(", ")}) are executable JS — not allowed.`
     });
   }
-  if (conform && /\bjavascript:/i.test(html)) {
+  if (staticPage && /\bjavascript:/i.test(html)) {
     findings.push({
       id: "no-js:javascript-url",
       severity: "high",
@@ -14195,14 +14196,14 @@ function lintArtifact(html, opts = {}) {
     });
   }
   const SRCDOC = /\bsrcdoc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
-  for (const m of conform ? html.matchAll(SRCDOC) : []) {
+  for (const m of staticPage ? html.matchAll(SRCDOC) : []) {
     const decoded = (m[1] ?? m[2] ?? m[3] ?? "").replace(/&lt;|&#x0*3c;|&#0*60;/gi, "<");
     if (/<\s*script\b/i.test(decoded) || /\bjavascript:/i.test(decoded)) {
       findings.push({ id: "no-js:srcdoc-script", severity: "high", locus: "srcdoc", message: "Embedded/encoded <script> or javascript: inside an iframe srcdoc is executable JS — not allowed." });
       break;
     }
   }
-  if (conform && /\bdata:text\/html/i.test(html)) {
+  if (staticPage && /\bdata:text\/html/i.test(html)) {
     findings.push({ id: "no-js:data-html", severity: "high", locus: "data:text/html", message: "data:text/html embeds a separate document (may carry JS) — artifacts must be a single static HTML/CSS file." });
   }
   const FONT_CDN_HOSTS = new Set(["fonts.googleapis.com", "fonts.gstatic.com"]);
@@ -14216,14 +14217,14 @@ function lintArtifact(html, opts = {}) {
   const seenHosts = new Set;
   const addHost = (rest) => {
     const host = rest.toLowerCase().split(/[/?#\s]/)[0];
-    if (!host || FONT_CDN_HOSTS.has(host) || seenHosts.has(host))
+    if (!host || !opts.document && FONT_CDN_HOSTS.has(host) || seenHosts.has(host))
       return;
     seenHosts.add(host);
     findings.push({
       id: `network:${host}`,
       severity: "high",
       locus: host,
-      message: `External resource fetch to ${host} — artifacts must be self-contained (only the declared font CDN is allowed).`
+      message: opts.document ? `External resource fetch to ${host}. Inline document fonts and assets.` : `External resource fetch to ${host} — artifacts must be self-contained (only the declared font CDN is allowed).`
     });
   };
   const urlRes = [
@@ -14253,7 +14254,7 @@ function lintArtifact(html, opts = {}) {
     seenRel.add(v);
     findings.push({
       id: `self-contained:${v}`,
-      severity: "medium",
+      severity: opts.document ? "high" : "medium",
       locus: v,
       message: `Relative subresource "${v}" — the artifact must be a SINGLE self-contained file (inline the asset as a data: URI or inline SVG/CSS); a relative path ships broken.`
     });
@@ -14430,7 +14431,8 @@ function chromiumEnv(outDir) {
 function chromiumArgs(o) {
   return [
     ...CHROMIUM_BASE_ARGS,
-    ...o.adopted ? ["--force-prefers-reduced-motion"] : [],
+    `--host-resolver-rules=${o.document ? "MAP * ~NOTFOUND" : FONT_CDN_RESOLVER_RULE}`,
+    ...o.adopted || o.document ? ["--force-prefers-reduced-motion"] : [],
     `--window-size=${o.width},${o.height}`,
     o.screenshot ? `--screenshot=${o.screenshot}` : "--dump-dom",
     o.url
@@ -14448,12 +14450,12 @@ function parseMeasurement(dom, nonce) {
   const [scrollWidth, scrollHeight, textLen, clientWidth] = [m[1], m[2], m[3], m[4]].map((n) => parseInt(n, 10));
   return { scrollWidth, scrollHeight, textLen, clientWidth };
 }
-function measureDom(html, outDir, vpName, width, height, adopted) {
+function measureDom(html, outDir, vpName, width, height, adopted, document) {
   const nonce = crypto.randomBytes(8).toString("hex");
   const tmp = path.join(outDir, `.measure-${vpName}-${process.pid}-${++measureSeq}.html`);
   try {
     fs.writeFileSync(tmp, measureCopy(html, nonce, adopted));
-    const dom = execFileSync(CHROMIUM, chromiumArgs({ width, height, adopted, url: `file://${tmp}` }), { timeout: 15000, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"], env: chromiumEnv(outDir) });
+    const dom = execFileSync(CHROMIUM, chromiumArgs({ width, height, adopted, document, url: `file://${tmp}` }), { timeout: 15000, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"], env: chromiumEnv(outDir) });
     return parseMeasurement(dom, nonce);
   } catch (e) {
     return `measure pass failed: ${e.code ?? (e instanceof Error ? e.message : String(e))}`;
@@ -14465,34 +14467,51 @@ function measureDom(html, outDir, vpName, width, height, adopted) {
 }
 function renderViewports(htmlPath, outDir, token = "", opts = {}) {
   const adopted = opts.adopted === true;
+  const document = opts.document === true;
   fs.mkdirSync(outDir, { recursive: true });
   const html = fs.readFileSync(htmlPath, "utf-8");
   const results = [];
   const prefix = token ? `${token}-` : "";
-  for (const vp of VIEWPORTS) {
+  function capture(vp, measured) {
     const pngPath = path.join(outDir, `${prefix}${vp.name}.png`);
     fs.rmSync(pngPath, { force: true });
     let exitOk = true;
     try {
-      execFileSync(CHROMIUM, chromiumArgs({ width: vp.width, height: vp.height, adopted, screenshot: pngPath, url: `file://${htmlPath}` }), { stdio: "ignore", timeout: 30000, env: chromiumEnv(outDir) });
+      execFileSync(CHROMIUM, chromiumArgs({ width: vp.width, height: vp.height, adopted, document, screenshot: pngPath, url: `file://${htmlPath}` }), { stdio: "ignore", timeout: 30000, env: chromiumEnv(outDir) });
     } catch {
       exitOk = false;
     }
     const pngBytes = fs.existsSync(pngPath) ? fs.statSync(pngPath).size : 0;
-    const measured = measureDom(html, outDir, vp.name, vp.width, vp.height, adopted);
     const findings = classifyRender({
       viewport: vp.name,
       viewportWidth: vp.width,
       viewportHeight: vp.height,
       exitOk,
       pngBytes,
-      ...typeof measured === "string" ? { measureError: measured } : { dom: measured }
+      ...typeof measured === "string" ? { measureError: measured } : measured ? { dom: measured } : {}
     });
-    results.push({ viewport: vp.name, pngPath, findings });
+    return { viewport: vp.name, pngPath, findings };
+  }
+  for (const vp of VIEWPORTS) {
+    const measured = measureDom(html, outDir, vp.name, vp.width, vp.height, adopted, document);
+    const viewport = capture(vp, measured);
+    results.push(viewport);
+    if (!document || typeof measured === "string" || measured.scrollHeight <= vp.height + OVERFLOW_SLACK_PX)
+      continue;
+    if (measured.scrollHeight > MAX_DOCUMENT_HEIGHT) {
+      viewport.findings.push({
+        id: `document-height:${vp.name}`,
+        severity: "high",
+        locus: vp.name,
+        message: `The document exceeds the visual review limit of ${MAX_DOCUMENT_HEIGHT}px. Split it into shorter artifacts.`
+      });
+      continue;
+    }
+    results.push(capture({ ...vp, name: `${vp.name}-full`, height: measured.scrollHeight }));
   }
   return results;
 }
-var VIEWPORTS, BLANK_MIN_BYTES = 2048, OVERFLOW_SLACK_PX = 2, FONT_CDN_RESOLVER_RULE = "MAP * ~NOTFOUND , EXCLUDE fonts.googleapis.com , EXCLUDE fonts.gstatic.com", CHROMIUM_BASE_ARGS, CHROMIUM, MEASURE_SENTINEL = "__NC_DR__", measureSeq = 0;
+var VIEWPORTS, BLANK_MIN_BYTES = 2048, OVERFLOW_SLACK_PX = 2, MAX_DOCUMENT_HEIGHT = 12000, FONT_CDN_RESOLVER_RULE = "MAP * ~NOTFOUND , EXCLUDE fonts.googleapis.com , EXCLUDE fonts.gstatic.com", CHROMIUM_BASE_ARGS, CHROMIUM, MEASURE_SENTINEL = "__NC_DR__", measureSeq = 0;
 var init_render = __esm(() => {
   VIEWPORTS = [
     { name: "desktop", width: 1440, height: 900 },
@@ -14505,8 +14524,7 @@ var init_render = __esm(() => {
     "--disable-gpu",
     "--disable-dev-shm-usage",
     "--disable-file-access-from-files",
-    "--hide-scrollbars",
-    `--host-resolver-rules=${FONT_CDN_RESOLVER_RULE}`
+    "--hide-scrollbars"
   ];
   CHROMIUM = process.env.CHROMIUM_BIN || "chromium";
 });
@@ -14540,7 +14558,7 @@ function atomicWrite(state, baseDir) {
   }
   fs2.renameSync(tmp, target);
 }
-function recordRound(id, roundFindings, baseDir = DEFAULT_BASE_DIR, criticReviewed = false, adopted = false) {
+function recordRound(id, roundFindings, baseDir = DEFAULT_BASE_DIR, criticReviewed = false, adopted = false, document) {
   const dir = traceDir(id, baseDir);
   fs2.mkdirSync(dir, { recursive: true });
   const lock = path2.join(dir, "trace.lock");
@@ -14555,16 +14573,26 @@ function recordRound(id, roundFindings, baseDir = DEFAULT_BASE_DIR, criticReview
         mustFixOpen: openFindings(prior).filter((f) => f.severity === "high")
       };
     }
-    if (prior.rounds.length > 0 && prior.adopted === true !== adopted) {
+    if (prior.rounds.length > 0 && (prior.adopted === true !== adopted || prior.document === true !== Boolean(document))) {
       return { state: prior, status: "continue", mustFixOpen: [], modeConflict: true };
     }
+    if (document)
+      criticReviewed = criticReviewed && prior.rounds.at(-1)?.renderedSha256 === document.sha256;
     const next = mergeRound(prior, roundFindings, criticReviewed);
     if (prior.rounds.length === 0 && adopted)
       next.adopted = true;
+    if (document) {
+      next.document = true;
+      if (document.rendered)
+        next.rounds[next.rounds.length - 1].renderedSha256 = document.sha256;
+    }
     const status = decideStatus(next);
     next.finalStatus = status === "continue" ? null : status;
     if (next.finalStatus)
       next.selectedCandidate = next.rounds.length;
+    if (document?.rendered && criticReviewed && status === "shipped-with-disclosures") {
+      next.receipt = { schema: "design-review/document/v1", sha256: document.sha256, verdict: "pass" };
+    }
     atomicWrite(next, baseDir);
     return { state: next, status, mustFixOpen: openFindings(next).filter((f) => f.severity === "high") };
   } finally {
@@ -14653,6 +14681,21 @@ function ok(text) {
 function err(text) {
   return { content: [{ type: "text", text: `Error: ${text}` }], isError: true };
 }
+function publishReceipt(root, receipt) {
+  const directory = path3.join(root, ".receipts");
+  fs3.mkdirSync(directory, { recursive: true });
+  if (fs3.realpathSync(directory) !== directory)
+    throw new Error("Review receipt directory must be a real directory.");
+  const target = path3.join(directory, `${receipt.sha256}.json`);
+  const temporary = path3.join(directory, `.${crypto2.randomUUID()}.tmp`);
+  try {
+    fs3.writeFileSync(temporary, JSON.stringify(receipt), { flag: "wx" });
+    fs3.renameSync(temporary, target);
+  } finally {
+    fs3.rmSync(temporary, { force: true });
+  }
+  return target;
+}
 function isSeverity(v) {
   return v === "high" || v === "medium" || v === "low";
 }
@@ -14728,6 +14771,10 @@ var init_design_review = __esm(() => {
           id: { type: "string", description: `Stable run id (alphanumeric, \`_\`/\`-\`, NO dots); state/screenshots live under ${ALLOWED_ROOT}/<id>/.` },
           artifactPath: { type: "string", description: "Path to the single self-contained HTML artifact (must be under the run dir)." },
           designSystem: { type: "string", description: "Name of the committed design system (for the trace; informational)." },
+          document: {
+            type: "boolean",
+            description: "Review a self-contained HTML deliverable for readable, usable visual design. Allows custom colors and layout, retains static-page checks, and issues a SHA-256 receipt after a passing review. Fixed for the life of the run."
+          },
           adopted: {
             type: "boolean",
             description: "true when the artifact is a finished page you adopted from a design model (e.g. a Juice generation) instead of authoring it. Skips the design-system conformance checks (colour literals, :root block, font-denylist) and the no-JS policy, so the page keeps its scripts, and renders with prefers-reduced-motion so scripted reveals show their settled state; network, self-containment, undeclared-token and render checks still run. Fixed per id by its first call: a different value on a later call is rejected."
@@ -14750,6 +14797,9 @@ var init_design_review = __esm(() => {
       const artifactPath = typeof args.artifactPath === "string" ? args.artifactPath : "";
       const designSystem = typeof args.designSystem === "string" ? args.designSystem : undefined;
       const adopted = args.adopted === true;
+      const document = args.document === true;
+      if (document && adopted)
+        return err("Use document mode for HTML delivery without adopted mode.");
       if (!id || !/^[a-zA-Z0-9_-]+$/.test(id))
         return err("A valid `id` (alphanumeric, `_` or `-`, no dots) is required.");
       if (!artifactPath)
@@ -14791,29 +14841,33 @@ var init_design_review = __esm(() => {
       }
       if (!fs3.statSync(realArtifact).isFile())
         return err("artifactPath is not a regular file.");
+      let bytes;
       let html;
       try {
-        html = fs3.readFileSync(realArtifact, "utf-8");
+        bytes = fs3.readFileSync(realArtifact);
+        html = document ? new TextDecoder("utf-8", { fatal: true }).decode(bytes) : bytes.toString("utf-8");
       } catch (e) {
         return err(`could not read artifact: ${e instanceof Error ? e.message : String(e)}`);
       }
-      const reviewToken = crypto2.createHash("sha1").update(html).digest("hex").slice(0, 12);
+      const reviewToken = document ? crypto2.createHash("sha256").update(bytes).digest("hex") : crypto2.createHash("sha1").update(html).digest("hex").slice(0, 12);
       const prior = readState(id);
       if (prior.finalStatus) {
+        const receiptPath = document && prior.receipt?.sha256 === reviewToken ? publishReceipt(realRoot, prior.receipt) : undefined;
         return ok(JSON.stringify({
           round: prior.rounds.length,
           status: prior.finalStatus,
           terminal: true,
           findings: openFindings(prior),
           tracePath: path3.join(runDir, "trace.json"),
+          ...receiptPath ? { receiptPath, receipt: prior.receipt } : {},
           next: `This design loop (id="${id}") already terminated with status "${prior.finalStatus}". ` + "It will not accept further rounds — start a NEW id for a new design. No screenshots were " + "produced for this call."
         }, null, 2));
       }
-      if (prior.rounds.length > 0 && prior.adopted === true !== adopted) {
-        return err(`This design loop (id="${id}") started with adopted=${prior.adopted === true}; pass the same value on every call, or start a new id.`);
+      if (prior.rounds.length > 0 && (prior.adopted === true !== adopted || prior.document === true !== document)) {
+        return err(`This design loop (id="${id}") started with adopted=${prior.adopted === true}, document=${prior.document === true}. Keep the same mode or start a new id.`);
       }
-      const lintFindings = lintArtifact(html, { adopted });
-      const renderUnsafe = lintFindings.some((f) => f.severity === "high" && (f.id.startsWith("no-js:") || f.id.startsWith("network:")));
+      const lintFindings = lintArtifact(html, { adopted, document });
+      const renderUnsafe = lintFindings.some((f) => f.severity === "high" && /^(no-js|network|self-contained):/.test(f.id));
       let renderFindings = [];
       let screenshotPaths = [];
       if (!renderUnsafe) {
@@ -14823,33 +14877,52 @@ var init_design_review = __esm(() => {
             return err("shots dir is a symlink — rejected (screenshots must stay inside the run dir).");
           }
         } catch {}
-        const renders = renderViewports(realArtifact, shotsDir, reviewToken, { adopted });
+        const snapshotDir = document ? fs3.mkdtempSync(path3.join(realRun, ".review-")) : null;
+        const renderPath = snapshotDir ? path3.join(snapshotDir, "document.html") : realArtifact;
+        const renders = (() => {
+          try {
+            if (snapshotDir)
+              fs3.writeFileSync(renderPath, bytes, { flag: "wx" });
+            const prefix = document ? `${reviewToken}-${crypto2.randomUUID()}` : reviewToken;
+            return renderViewports(renderPath, shotsDir, prefix, { adopted, document });
+          } finally {
+            if (snapshotDir)
+              fs3.rmSync(snapshotDir, { recursive: true, force: true });
+          }
+        })();
         renderFindings = renders.flatMap((r) => r.findings);
         screenshotPaths = renders.map((r) => r.pngPath).filter((p) => fs3.existsSync(p));
       }
       const criticToken = typeof args.criticReviewToken === "string" ? args.criticReviewToken : "";
       const criticRaw = normalizeCritic(args.criticFindings);
-      const criticStale = criticRaw.length > 0 && criticToken !== reviewToken;
+      const previousRenderMatches = !document || prior.rounds.at(-1)?.renderedSha256 === reviewToken;
+      const criticStale = Array.isArray(args.criticFindings) && (criticToken !== reviewToken || !previousRenderMatches);
       const critic = criticStale ? [] : criticRaw;
-      const criticReviewed = criticReviewedFor(criticToken, reviewToken, args.criticFindings);
+      const criticReviewed = previousRenderMatches && criticReviewedFor(criticToken, reviewToken, args.criticFindings);
       const roundFindings = [...renderFindings, ...lintFindings, ...critic];
-      const { state, status, mustFixOpen, modeConflict } = recordRound(id, roundFindings, DEFAULT_BASE_DIR, criticReviewed, adopted);
+      const documentRound = document ? {
+        sha256: reviewToken,
+        rendered: !renderUnsafe && screenshotPaths.length >= 2 && renderFindings.every((f) => f.severity !== "high")
+      } : undefined;
+      const { state, status, mustFixOpen, modeConflict } = recordRound(id, roundFindings, DEFAULT_BASE_DIR, criticReviewed, adopted, documentRound);
       if (modeConflict) {
-        return err(`This design loop (id="${id}") started with adopted=${state.adopted === true}; pass the same value on every call, or start a new id.`);
+        return err(`This design loop (id="${id}") started with adopted=${state.adopted === true}, document=${state.document === true}. Keep the same mode or start a new id.`);
       }
       const round = state.rounds[state.rounds.length - 1].round;
       const open = openFindings(state);
+      const receiptPath = document && state.receipt?.sha256 === reviewToken ? publishReceipt(realRoot, state.receipt) : undefined;
       const result = {
         round,
         status,
         designSystem,
         ...adopted ? { adopted } : {},
+        ...receiptPath ? { receiptPath, receipt: state.receipt } : {},
         reviewToken,
         findings: open,
         mustFixOpen,
         screenshotPaths,
         tracePath: path3.join(runDir, "trace.json"),
-        ...renderUnsafe ? { renderSkipped: "artifact has high no-JS/network findings — not rendered until script/egress is removed" } : {},
+        ...renderUnsafe ? { renderSkipped: "Fix the static and self-containment findings before rendering." } : {},
         ...criticStale ? { staleCriticFindingsDropped: criticRaw.length } : {},
         next: nextDirective({ renderUnsafe, criticStale, status, criticReviewed, openCount: open.length, hasHigh: open.some((f) => f.severity === "high") })
       };

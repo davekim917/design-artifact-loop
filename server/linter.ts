@@ -45,6 +45,7 @@ export interface LintOpts {
    * host-resolver block is what keeps an adopted page's scripts from reaching the network.
    */
   adopted?: boolean;
+  document?: boolean;
 }
 
 /** Convergent AI-tell typefaces (mirrors impeccable's overused-font set). */
@@ -52,13 +53,14 @@ const FONT_DENYLIST = ['Inter', 'Roboto', 'Space Grotesk', 'Geist', 'Plus Jakart
 
 export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   const findings: Finding[] = [];
-  const conform = opts.adopted !== true;
+  const staticPage = opts.adopted !== true;
+  const conform = staticPage && opts.document !== true;
   const marker = opts.fontJustificationMarker ?? 'font-justified';
 
   // ── 1. No-JS policy (C8): no <script> AND no inline event handlers (also JS). ──
   // IDs are CONTENT-keyed (the construct kind), not positional, so they stay stable
   // across rounds for carry-forward: a finding persists while ANY instance remains.
-  if (conform && /<script\b/i.test(html)) {
+  if (staticPage && /<script\b/i.test(html)) {
     findings.push({
       id: 'no-js:script',
       severity: 'high',
@@ -68,7 +70,7 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   }
   // quote-optional: catches unquoted handlers like <body onload=alert(1)> (Codex E#3 cycle-2)
   const handlers = [...new Set(Array.from(html.matchAll(/\son([a-z]+)\s*=/gi), (m) => m[1].toLowerCase()))];
-  if (conform && handlers.length) {
+  if (staticPage && handlers.length) {
     findings.push({
       id: 'no-js:inline-handler',
       severity: 'high',
@@ -76,7 +78,7 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
       message: `Inline event handler(s) (${handlers.map((h) => `on${h}`).join(', ')}) are executable JS — not allowed.`,
     });
   }
-  if (conform && /\bjavascript:/i.test(html)) {
+  if (staticPage && /\bjavascript:/i.test(html)) {
     findings.push({
       id: 'no-js:javascript-url',
       severity: 'high',
@@ -93,14 +95,14 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   // (&lt; / hex &#x3c; / decimal &#60;), then look for a script/javascript: inside THAT value
   // only — scoping to the attribute avoids false-positives on displayed code samples.
   const SRCDOC = /\bsrcdoc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
-  for (const m of conform ? html.matchAll(SRCDOC) : []) {
+  for (const m of staticPage ? html.matchAll(SRCDOC) : []) {
     const decoded = (m[1] ?? m[2] ?? m[3] ?? '').replace(/&lt;|&#x0*3c;|&#0*60;/gi, '<');
     if (/<\s*script\b/i.test(decoded) || /\bjavascript:/i.test(decoded)) {
       findings.push({ id: 'no-js:srcdoc-script', severity: 'high', locus: 'srcdoc', message: 'Embedded/encoded <script> or javascript: inside an iframe srcdoc is executable JS — not allowed.' });
       break;
     }
   }
-  if (conform && /\bdata:text\/html/i.test(html)) {
+  if (staticPage && /\bdata:text\/html/i.test(html)) {
     findings.push({ id: 'no-js:data-html', severity: 'high', locus: 'data:text/html', message: 'data:text/html embeds a separate document (may carry JS) — artifacts must be a single static HTML/CSS file.' });
   }
 
@@ -131,13 +133,15 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
   const seenHosts = new Set<string>();
   const addHost = (rest: string) => {
     const host = rest.toLowerCase().split(/[/?#\s]/)[0];
-    if (!host || FONT_CDN_HOSTS.has(host) || seenHosts.has(host)) return;
+    if (!host || (!opts.document && FONT_CDN_HOSTS.has(host)) || seenHosts.has(host)) return;
     seenHosts.add(host);
     findings.push({
       id: `network:${host}`,
       severity: 'high',
       locus: host,
-      message: `External resource fetch to ${host} — artifacts must be self-contained (only the declared font CDN is allowed).`,
+      message: opts.document
+        ? `External resource fetch to ${host}. Inline document fonts and assets.`
+        : `External resource fetch to ${host} — artifacts must be self-contained (only the declared font CDN is allowed).`,
     });
   };
   // Single-URL constructs: group 2 = host[+path], stops at quote/space/> (so unquoted attrs terminate).
@@ -180,7 +184,7 @@ export function lintArtifact(html: string, opts: LintOpts = {}): Finding[] {
     seenRel.add(v);
     findings.push({
       id: `self-contained:${v}`,
-      severity: 'medium',
+      severity: opts.document ? 'high' : 'medium',
       locus: v,
       message: `Relative subresource "${v}" — the artifact must be a SINGLE self-contained file (inline the asset as a data: URI or inline SVG/CSS); a relative path ships broken.`,
     });

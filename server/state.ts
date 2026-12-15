@@ -41,6 +41,12 @@ export interface Round {
   findings: TrackedFinding[];
   /** True iff a non-stale L1 critic pass for THIS artifact version was folded into this round. */
   criticReviewed?: boolean;
+  renderedSha256?: string;
+}
+export interface DocumentReceipt {
+  schema: 'design-review/document/v1';
+  sha256: string;
+  verdict: 'pass';
 }
 export interface TraceState {
   id: string;
@@ -49,6 +55,8 @@ export interface TraceState {
   selectedCandidate: number | null;
   /** Set on the first round of a run that reviews an adopted page; fixed for the run's life. */
   adopted?: boolean;
+  document?: true;
+  receipt?: DocumentReceipt;
 }
 
 function traceDir(id: string, baseDir = DEFAULT_BASE_DIR): string {
@@ -107,6 +115,7 @@ export function recordRound(
   baseDir = DEFAULT_BASE_DIR,
   criticReviewed = false,
   adopted = false,
+  document?: { sha256: string; rendered: boolean },
 ): { state: TraceState; status: RunStatus; mustFixOpen: TrackedFinding[]; modeConflict?: true } {
   const dir = traceDir(id, baseDir);
   fs.mkdirSync(dir, { recursive: true });
@@ -125,14 +134,25 @@ export function recordRound(
         mustFixOpen: openFindings(prior).filter((f) => f.severity === 'high'),
       };
     }
-    if (prior.rounds.length > 0 && (prior.adopted === true) !== adopted) {
+    if (
+      prior.rounds.length > 0 &&
+      ((prior.adopted === true) !== adopted || (prior.document === true) !== Boolean(document))
+    ) {
       return { state: prior, status: 'continue', mustFixOpen: [], modeConflict: true };
     }
+    if (document) criticReviewed = criticReviewed && prior.rounds.at(-1)?.renderedSha256 === document.sha256;
     const next = mergeRound(prior, roundFindings, criticReviewed);
     if (prior.rounds.length === 0 && adopted) next.adopted = true;
+    if (document) {
+      next.document = true;
+      if (document.rendered) next.rounds[next.rounds.length - 1].renderedSha256 = document.sha256;
+    }
     const status = decideStatus(next);
     next.finalStatus = status === 'continue' ? null : status;
     if (next.finalStatus) next.selectedCandidate = next.rounds.length;
+    if (document?.rendered && criticReviewed && status === 'shipped-with-disclosures') {
+      next.receipt = { schema: 'design-review/document/v1', sha256: document.sha256, verdict: 'pass' };
+    }
     atomicWrite(next, baseDir);
     return { state: next, status, mustFixOpen: openFindings(next).filter((f) => f.severity === 'high') };
   } finally {

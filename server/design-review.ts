@@ -20,7 +20,7 @@ import path from 'path';
 import type { Tool, CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { lintArtifact, type Finding, type Severity } from './linter.js';
 import { renderViewports } from './render.js';
-import { recordRound, openFindings, readState, DEFAULT_BASE_DIR, type RunStatus } from './state.js';
+import { recordRound, openFindings, readState, DEFAULT_BASE_DIR, type DocumentReceipt, type RunStatus } from './state.js';
 
 export interface McpToolDefinition {
   tool: Tool;
@@ -35,6 +35,21 @@ function err(text: string) {
 }
 
 const ALLOWED_ROOT = DEFAULT_BASE_DIR;
+
+function publishReceipt(root: string, receipt: DocumentReceipt): string {
+  const directory = path.join(root, '.receipts');
+  fs.mkdirSync(directory, { recursive: true });
+  if (fs.realpathSync(directory) !== directory) throw new Error('Review receipt directory must be a real directory.');
+  const target = path.join(directory, `${receipt.sha256}.json`);
+  const temporary = path.join(directory, `.${crypto.randomUUID()}.tmp`);
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(receipt), { flag: 'wx' });
+    fs.renameSync(temporary, target);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
+  return target;
+}
 
 function isSeverity(v: unknown): v is Severity {
   return v === 'high' || v === 'medium' || v === 'low';
@@ -155,6 +170,10 @@ const designReviewTool: McpToolDefinition = {
         id: { type: 'string', description: `Stable run id (alphanumeric, \`_\`/\`-\`, NO dots); state/screenshots live under ${ALLOWED_ROOT}/<id>/.` },
         artifactPath: { type: 'string', description: 'Path to the single self-contained HTML artifact (must be under the run dir).' },
         designSystem: { type: 'string', description: 'Name of the committed design system (for the trace; informational).' },
+        document: {
+          type: 'boolean',
+          description: 'Review a self-contained HTML deliverable for readable, usable visual design. Allows custom colors and layout, retains static-page checks, and issues a SHA-256 receipt after a passing review. Fixed for the life of the run.',
+        },
         adopted: {
           type: 'boolean',
           description: 'true when the artifact is a finished page you adopted from a design model (e.g. a Juice generation) instead of authoring it. Skips the design-system conformance checks (colour literals, :root block, font-denylist) and the no-JS policy, so the page keeps its scripts, and renders with prefers-reduced-motion so scripted reveals show their settled state; network, self-containment, undeclared-token and render checks still run. Fixed per id by its first call: a different value on a later call is rejected.',
@@ -177,6 +196,8 @@ const designReviewTool: McpToolDefinition = {
     const artifactPath = typeof args.artifactPath === 'string' ? args.artifactPath : '';
     const designSystem = typeof args.designSystem === 'string' ? args.designSystem : undefined;
     const adopted = args.adopted === true;
+    const document = args.document === true;
+    if (document && adopted) return err('Use document mode for HTML delivery without adopted mode.');
     // E#1: no dots — reject '.', '..', and any dotted id that path.join would normalize past the root.
     if (!id || !/^[a-zA-Z0-9_-]+$/.test(id)) return err('A valid `id` (alphanumeric, `_` or `-`, no dots) is required.');
     if (!artifactPath) return err('`artifactPath` is required.');
@@ -229,9 +250,11 @@ const designReviewTool: McpToolDefinition = {
     }
     if (!fs.statSync(realArtifact).isFile()) return err('artifactPath is not a regular file.');
 
+    let bytes: Buffer;
     let html: string;
     try {
-      html = fs.readFileSync(realArtifact, 'utf-8');
+      bytes = fs.readFileSync(realArtifact);
+      html = document ? new TextDecoder('utf-8', { fatal: true }).decode(bytes) : bytes.toString('utf-8');
     } catch (e) {
       return err(`could not read artifact: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -240,7 +263,9 @@ const designReviewTool: McpToolDefinition = {
     // hash of the CURRENT artifact; critic findings are only folded in if they were
     // generated against this exact version (criticReviewToken matches) — otherwise they
     // are STALE (the agent revised after the critic looked) and are dropped, not merged.
-    const reviewToken = crypto.createHash('sha1').update(html).digest('hex').slice(0, 12);
+    const reviewToken = document
+      ? crypto.createHash('sha256').update(bytes).digest('hex')
+      : crypto.createHash('sha1').update(html).digest('hex').slice(0, 12);
 
     // Terminal short-circuit BEFORE rendering (Codex P2): if this id already reached a
     // terminal finalStatus, the bounded loop is over. Do NOT render — that would burn a
@@ -249,12 +274,16 @@ const designReviewTool: McpToolDefinition = {
     // changed HTML). Return the recorded terminal state and tell the agent to use a new id.
     const prior = readState(id);
     if (prior.finalStatus) {
+      const receiptPath = document && prior.receipt?.sha256 === reviewToken
+        ? publishReceipt(realRoot, prior.receipt)
+        : undefined;
       return ok(JSON.stringify({
         round: prior.rounds.length,
         status: prior.finalStatus,
         terminal: true,
         findings: openFindings(prior),
         tracePath: path.join(runDir, 'trace.json'),
+        ...(receiptPath ? { receiptPath, receipt: prior.receipt } : {}),
         next: `This design loop (id="${id}") already terminated with status "${prior.finalStatus}". `
           + 'It will not accept further rounds — start a NEW id for a new design. No screenshots were '
           + 'produced for this call.',
@@ -265,12 +294,12 @@ const designReviewTool: McpToolDefinition = {
     // network construct, do NOT feed it to chromium — rendering it would execute the script
     // / issue the fetch (violating the no-JS/no-egress guarantee) precisely for the artifacts
     // the lockdown exists to catch. Render only once the artifact is script/egress-clean.
-    if (prior.rounds.length > 0 && (prior.adopted === true) !== adopted) {
-      return err(`This design loop (id="${id}") started with adopted=${prior.adopted === true}; pass the same value on every call, or start a new id.`);
+    if (prior.rounds.length > 0 && ((prior.adopted === true) !== adopted || (prior.document === true) !== document)) {
+      return err(`This design loop (id="${id}") started with adopted=${prior.adopted === true}, document=${prior.document === true}. Keep the same mode or start a new id.`);
     }
-    const lintFindings = lintArtifact(html, { adopted });
+    const lintFindings = lintArtifact(html, { adopted, document });
     const renderUnsafe = lintFindings.some(
-      (f) => f.severity === 'high' && (f.id.startsWith('no-js:') || f.id.startsWith('network:')),
+      (f) => f.severity === 'high' && /^(no-js|network|self-contained):/.test(f.id),
     );
 
     let renderFindings: Finding[] = [];
@@ -285,7 +314,17 @@ const designReviewTool: McpToolDefinition = {
           return err('shots dir is a symlink — rejected (screenshots must stay inside the run dir).');
         }
       } catch { /* not created yet — renderViewports will mkdir it as a real dir */ }
-      const renders = renderViewports(realArtifact, shotsDir, reviewToken, { adopted });
+      const snapshotDir = document ? fs.mkdtempSync(path.join(realRun, '.review-')) : null;
+      const renderPath = snapshotDir ? path.join(snapshotDir, 'document.html') : realArtifact;
+      const renders = (() => {
+        try {
+          if (snapshotDir) fs.writeFileSync(renderPath, bytes, { flag: 'wx' });
+          const prefix = document ? `${reviewToken}-${crypto.randomUUID()}` : reviewToken;
+          return renderViewports(renderPath, shotsDir, prefix, { adopted, document });
+        } finally {
+          if (snapshotDir) fs.rmSync(snapshotDir, { recursive: true, force: true });
+        }
+      })();
       renderFindings = renders.flatMap((r) => r.findings);
       // Only expose screenshots that actually exist — a failed/timed-out viewport leaves
       // no PNG (it was unlinked pre-render), so it must not appear as a dangling path the
@@ -295,35 +334,46 @@ const designReviewTool: McpToolDefinition = {
 
     const criticToken = typeof args.criticReviewToken === 'string' ? args.criticReviewToken : '';
     const criticRaw = normalizeCritic(args.criticFindings);
-    const criticStale = criticRaw.length > 0 && criticToken !== reviewToken;
+    const previousRenderMatches = !document || prior.rounds.at(-1)?.renderedSha256 === reviewToken;
+    const criticStale = Array.isArray(args.criticFindings) && (criticToken !== reviewToken || !previousRenderMatches);
     const critic = criticStale ? [] : criticRaw;
     // A critic pass counts only when it reviewed THIS artifact version AND an explicit
     // criticFindings array was supplied (empty allowed = "looked, found nothing"). See
     // criticReviewedFor — this is the gate that blocks shipping a clean artifact the visual
     // critic never reviewed, and resists the echo-the-token bypass (Codex P1).
-    const criticReviewed = criticReviewedFor(criticToken, reviewToken, args.criticFindings);
+    const criticReviewed = previousRenderMatches && criticReviewedFor(criticToken, reviewToken, args.criticFindings);
 
     const roundFindings: Finding[] = [...renderFindings, ...lintFindings, ...critic];
 
     // E#7: the whole read → merge → decide → write is one locked transaction.
-    const { state, status, mustFixOpen, modeConflict } = recordRound(id, roundFindings, DEFAULT_BASE_DIR, criticReviewed, adopted);
+    const documentRound = document ? {
+      sha256: reviewToken,
+      rendered: !renderUnsafe && screenshotPaths.length >= 2 && renderFindings.every((f) => f.severity !== 'high'),
+    } : undefined;
+    const { state, status, mustFixOpen, modeConflict } = recordRound(
+      id, roundFindings, DEFAULT_BASE_DIR, criticReviewed, adopted, documentRound,
+    );
     if (modeConflict) {
-      return err(`This design loop (id="${id}") started with adopted=${state.adopted === true}; pass the same value on every call, or start a new id.`);
+      return err(`This design loop (id="${id}") started with adopted=${state.adopted === true}, document=${state.document === true}. Keep the same mode or start a new id.`);
     }
     const round = state.rounds[state.rounds.length - 1].round;
     const open = openFindings(state);
+    const receiptPath = document && state.receipt?.sha256 === reviewToken
+      ? publishReceipt(realRoot, state.receipt)
+      : undefined;
 
     const result = {
       round,
       status,
       designSystem,
       ...(adopted ? { adopted } : {}),
+      ...(receiptPath ? { receiptPath, receipt: state.receipt } : {}),
       reviewToken,
       findings: open,
       mustFixOpen,
       screenshotPaths,
       tracePath: path.join(runDir, 'trace.json'),
-      ...(renderUnsafe ? { renderSkipped: 'artifact has high no-JS/network findings — not rendered until script/egress is removed' } : {}),
+      ...(renderUnsafe ? { renderSkipped: 'Fix the static and self-containment findings before rendering.' } : {}),
       ...(criticStale ? { staleCriticFindingsDropped: criticRaw.length } : {}),
       next: nextDirective({ renderUnsafe, criticStale, status, criticReviewed, openCount: open.length, hasHigh: open.some((f) => f.severity === 'high') }),
     };
