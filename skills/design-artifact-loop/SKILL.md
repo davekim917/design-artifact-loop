@@ -1,8 +1,8 @@
 ---
 name: design-artifact-loop
 description: |
-  Produce non-slop, chat-delivered UI design artifacts. Use when asked to design or
-  mock up an app, site, dashboard, landing page, settings screen, pricing page, or any
+  Produce well-designed, chat-delivered HTML documents and UI artifacts. Use for reports,
+  briefings and explainers, or when asked to mock up an app, site, dashboard, landing page, settings screen, pricing page, or any
   single-screen UI to be delivered in chat (not built+deployed as a real web project —
   that is a different task). Commits a concrete design system BEFORE markup, then
   render-grounded-iterates against a deterministic linter + an independent visual critic.
@@ -24,6 +24,9 @@ This skill is for **single-file, chat-delivered design artifacts**. For building
 deploying a real web app, that is a separate workflow.
 
 ## Documents and HTML deliverables
+
+Use document mode for every HTML attachment delivered through NanoClaw, including UI
+mockups. Use the UI loop below in standalone environments when iterating on a mockup.
 
 For reports, briefings, explainer pages and other HTML deliverables, start from the registered
 workgroup foundation or the html-artifact `system.css` foundation. Keep its initial stylesheet,
@@ -187,7 +190,8 @@ critic findings in step 5 so they aren't mistaken for a stale review.
   is an already-committed system: adopt it, never restyle it.
 - Critic on the FIRST render, and again on any version you intend to ship.
 - The critic must be independent and **see the render via `Read`**, not self-review.
-- Everything self-contained. No JS and colours via `:root` tokens (hand-authored designs).
+- Keep artifacts self-contained. Hand-authored artifacts are static. In the standalone UI
+  loop use color tokens. In document mode add page-specific styling after the foundation.
 - The loop is bounded; never silently ship unresolved HIGH findings.
 
 > For hand-authored designs: if a taste linter is available in your environment (e.g. the `impeccable` plugin,
